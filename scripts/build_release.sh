@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SIGN_KEY="${ALIEN_RELEASE_KEY:-$HOME/.config/alien-beaker/release_ed25519}"
-VERSION="${ALIEN_RELEASE_VERSION:-0.2.6}"
+VERSION="${ALIEN_RELEASE_VERSION:-0.3.0}"
 OUT_DIR="$ROOT/build/release"
 WINLINK="$ROOT/vendor/winlink"
 LLD_LINK="$WINLINK/usr/bin/lld-link-18"
@@ -40,18 +40,19 @@ nice -n 10 dotnet publish desktop/AlienBeaker.Desktop/AlienBeaker.Desktop.csproj
   -o "$OUT_DIR/pub-linux" --nologo
 
 STAGE_LNX="$OUT_DIR/stage-linux"
-mkdir -p "$STAGE_LNX/bin" "$STAGE_LNX/apps/hello_drive" "$STAGE_LNX/build" "$STAGE_LNX/docs" "$STAGE_LNX/lib" "$STAGE_LNX/skills"
+mkdir -p "$STAGE_LNX/bin/llama" "$STAGE_LNX/apps/hello_drive" "$STAGE_LNX/build" "$STAGE_LNX/docs" "$STAGE_LNX/lib" "$STAGE_LNX/skills"
 cp "$OUT_DIR/pub-linux/AlienBeaker.Desktop" "$STAGE_LNX/AlienBrowser"
 cp build/alien-beaker-desktopd "$STAGE_LNX/alien-browser-desktopd"
 cp build/alien-beaker-mcp "$STAGE_LNX/alien-browser-mcp"
 cp vendor/alien/build/alien "$STAGE_LNX/bin/alien"
 cp vendor/alien/build/alien-compiler "$STAGE_LNX/bin/alien-compiler"
+cp -a vendor/llama-server/linux-x64/. "$STAGE_LNX/bin/llama/"
 cp apps/hello_drive/* "$STAGE_LNX/apps/hello_drive/"
 cp build/hello_drive.wasm "$STAGE_LNX/build/"
 cp docs/ALIEN_LLM_CHEATSHEET.md "$STAGE_LNX/docs/"
 cp -r skills/alien-browser "$STAGE_LNX/skills/"
 chmod +x "$STAGE_LNX/AlienBrowser" "$STAGE_LNX/alien-browser-desktopd" "$STAGE_LNX/alien-browser-mcp" \
-         "$STAGE_LNX/bin/alien" "$STAGE_LNX/bin/alien-compiler"
+         "$STAGE_LNX/bin/alien" "$STAGE_LNX/bin/alien-compiler" "$STAGE_LNX/bin/llama/llama-server"
 
 # Smoke-test the standalone staged Linux release bundle completely outside the git tree!
 (
@@ -98,11 +99,12 @@ nice -n 10 dotnet publish desktop/AlienBeaker.Desktop/AlienBeaker.Desktop.csproj
   -o "$OUT_DIR/pub-win" --nologo
 
 STAGE_WIN="$OUT_DIR/stage-win"
-mkdir -p "$STAGE_WIN/bin" "$STAGE_WIN/shims" "$STAGE_WIN/apps/hello_drive" "$STAGE_WIN/build" "$STAGE_WIN/docs" "$STAGE_WIN/lib" "$STAGE_WIN/skills"
+mkdir -p "$STAGE_WIN/bin/llama" "$STAGE_WIN/shims" "$STAGE_WIN/apps/hello_drive" "$STAGE_WIN/build" "$STAGE_WIN/docs" "$STAGE_WIN/lib" "$STAGE_WIN/skills"
 cp "$OUT_DIR/pub-win/AlienBeaker.Desktop.exe" "$STAGE_WIN/AlienBrowser.exe"
 cp "$OUT_DIR/alien-browser-desktopd.exe" "$STAGE_WIN/alien-browser-desktopd.exe"
 cp "$OUT_DIR/alien-browser-mcp.exe" "$STAGE_WIN/alien-browser-mcp.exe"
 cp "$OUT_DIR/alien-wasmc.exe" "$STAGE_WIN/bin/alien-wasmc.exe"
+cp -a vendor/llama-server/win-x64/. "$STAGE_WIN/bin/llama/"
 cp apps/hello_drive/* "$STAGE_WIN/apps/hello_drive/"
 cp build/hello_drive.wasm "$STAGE_WIN/build/"
 cp docs/ALIEN_LLM_CHEATSHEET.md "$STAGE_WIN/docs/"
@@ -184,7 +186,7 @@ assert len(compiled_wasm) > 10000 and compiled_wasm[:4] == b"\x00asm"
 wasm_b64 = base64.b64encode(compiled_wasm).decode("ascii")
 
 r6 = rpc(6, "desktop/apply_compiled_wasm", {
-    "drive_addr": fork_addr, "new_version": "0.2.6", "new_aln": gen_aln,
+    "drive_addr": fork_addr, "new_version": "0.3.0", "new_aln": gen_aln,
     "wasm_b64": wasm_b64, "compile_ms": 120, "event_input": "win64-agent-live"
 })
 assert r6["result"]["ok"] is True and r6["result"]["gen"] == 2
@@ -206,9 +208,15 @@ mcp = subprocess.run(
     capture_output=True, text=True, timeout=20
 )
 assert mcp.returncode == 0 and "alien-browser-mcp" in mcp.stdout and "hot_reload_and_seed" in mcp.stdout
+# Verify bundled Win64 llama-server.exe + every runtime DLL it imports are present and valid PE32+ binaries
+llama_dir = stage / "bin" / "llama"
+for req_file in ("llama-server.exe", "llama-server-impl.dll", "llama.dll", "llama-common.dll",
+                 "mtmd.dll", "ggml.dll", "ggml-base.dll", "libomp.dll", "ggml-cpu-x64.dll", "ggml-cpu-haswell.dll"):
+    p = llama_dir / req_file
+    assert p.exists() and p.read_bytes()[:2] == b"MZ", f"Missing or invalid Win64 PE file: {p}"
 shutil.rmtree(stage / "build" / "drives", ignore_errors=True)
 shutil.rmtree(stage / "build" / "desktop_work", ignore_errors=True)
-print(f"[PASS] Standalone Windows x64 LIVE Wine64 E2E OK (Agent synthesized -> native alien-wasmc.exe compiled {len(compiled_wasm)} B .wasm -> PNG + AOSOPFS1 + 8-slot tabs + MCP!)")
+print(f"[PASS] Standalone Windows x64 LIVE Wine64 E2E OK (Agent -> alien-wasmc.exe {len(compiled_wasm)} B .wasm -> PNG + 8-slot tabs + MCP + bundled Win64 llama-server.exe!)")
 PY
 fi
 
@@ -263,6 +271,7 @@ if [ -x "$WIXL" ]; then
       test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/AlienBrowser.exe\"
       test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/alien-browser-desktopd.exe\"
       test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/bin/alien-wasmc.exe\"
+      test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/bin/llama/llama-server.exe\"
       test -f \"\$WINEPREFIX/drive_c/users/root/Desktop/Alien Browser.lnk\"
       echo '[PASS] Live Wine64 msiexec install + Desktop shortcut OK'
     "
@@ -274,6 +283,10 @@ echo "[5/5] Generating SHA256SUMS.txt & signing with Ed25519 release key..."
   cd "$OUT_DIR"
   TARGETS="alien-browser-linux-x64.tar.gz alien-browser-win-x64.zip"
   if [ -f "$MSI_NAME" ]; then TARGETS="$TARGETS $MSI_NAME"; fi
+  if [ -f "$ROOT/build/models/alien-coder-1.5b-q4_k_m.gguf" ]; then
+    ln -f "$ROOT/build/models/alien-coder-1.5b-q4_k_m.gguf" "$OUT_DIR/alien-coder-1.5b-q4_k_m.gguf"
+    TARGETS="$TARGETS alien-coder-1.5b-q4_k_m.gguf"
+  fi
   sha256sum $TARGETS > SHA256SUMS.txt
   rm -f SHA256SUMS.txt.sig
   ssh-keygen -Y sign -f "$SIGN_KEY" -n alien-beaker-release SHA256SUMS.txt
@@ -281,6 +294,8 @@ echo "[5/5] Generating SHA256SUMS.txt & signing with Ed25519 release key..."
   cp "$ROOT/RELEASE_SIGNING_KEY.pub" "$OUT_DIR/RELEASE_SIGNING_KEY.pub"
   cp "$ROOT/build/desktop_welcome.png" "$OUT_DIR/desktop_welcome.png"
   cp "$ROOT/build/desktop_preview.png" "$OUT_DIR/desktop_preview.png"
+  if [ -f "$ROOT/build/desktop_model_picker.png" ]; then cp "$ROOT/build/desktop_model_picker.png" "$OUT_DIR/desktop_model_picker.png"; fi
+  if [ -f "$ROOT/build/desktop_real_ai_blackjack.png" ]; then cp "$ROOT/build/desktop_real_ai_blackjack.png" "$OUT_DIR/desktop_real_ai_blackjack.png"; fi
   ls -lh $TARGETS SHA256SUMS.txt SHA256SUMS.txt.sig
   cat SHA256SUMS.txt
 )

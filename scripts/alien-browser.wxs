@@ -19,7 +19,9 @@
       <Directory Id="LocalAppDataFolder">
         <Directory Id="INSTALLDIR" Name="AlienBrowser">
           <Directory Id="SHIMDIR" Name="shims" />
-          <Directory Id="BINDIR" Name="bin" />
+          <Directory Id="BINDIR" Name="bin">
+            <Directory Id="LLAMADIR" Name="llama" />
+          </Directory>
           <Directory Id="APPSDIR" Name="apps">
             <Directory Id="HELLODIR" Name="hello_drive" />
           </Directory>
@@ -64,6 +66,35 @@
         <File Id="FileAlienWasmcExe" Source="$(var.StageDir)/bin/alien-wasmc.exe" />
         <File Id="FileAlienWasmCmd" Source="$(var.StageDir)/bin/alien-wasm.cmd" />
         <RemoveFolder Id="RemBinDir" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="LLAMADIR">
+      <Component Id="CmpLlamaServer" Guid="4A8F0B11-3C21-4D87-A110-100000000011" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="LlamaServer" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="FileLlamaServerExe" Source="$(var.StageDir)/bin/llama/llama-server.exe" />
+        <File Id="FileLlamaServerImplDll" Source="$(var.StageDir)/bin/llama/llama-server-impl.dll" />
+        <File Id="FileLlamaDll" Source="$(var.StageDir)/bin/llama/llama.dll" />
+        <File Id="FileLlamaCommonDll" Source="$(var.StageDir)/bin/llama/llama-common.dll" />
+        <File Id="FileMtmdDll" Source="$(var.StageDir)/bin/llama/mtmd.dll" />
+        <File Id="FileGgmlDll" Source="$(var.StageDir)/bin/llama/ggml.dll" />
+        <File Id="FileGgmlBaseDll" Source="$(var.StageDir)/bin/llama/ggml-base.dll" />
+        <File Id="FileLibompDll" Source="$(var.StageDir)/bin/llama/libomp.dll" />
+        <File Id="FileGgmlCpuX64" Source="$(var.StageDir)/bin/llama/ggml-cpu-x64.dll" />
+        <File Id="FileGgmlCpuSse42" Source="$(var.StageDir)/bin/llama/ggml-cpu-sse42.dll" />
+        <File Id="FileGgmlCpuSandy" Source="$(var.StageDir)/bin/llama/ggml-cpu-sandybridge.dll" />
+        <File Id="FileGgmlCpuIvy" Source="$(var.StageDir)/bin/llama/ggml-cpu-ivybridge.dll" />
+        <File Id="FileGgmlCpuHaswell" Source="$(var.StageDir)/bin/llama/ggml-cpu-haswell.dll" />
+        <File Id="FileGgmlCpuPile" Source="$(var.StageDir)/bin/llama/ggml-cpu-piledriver.dll" />
+        <File Id="FileGgmlCpuSky" Source="$(var.StageDir)/bin/llama/ggml-cpu-skylakex.dll" />
+        <File Id="FileGgmlCpuCannon" Source="$(var.StageDir)/bin/llama/ggml-cpu-cannonlake.dll" />
+        <File Id="FileGgmlCpuCascade" Source="$(var.StageDir)/bin/llama/ggml-cpu-cascadelake.dll" />
+        <File Id="FileGgmlCpuCooper" Source="$(var.StageDir)/bin/llama/ggml-cpu-cooperlake.dll" />
+        <File Id="FileGgmlCpuIce" Source="$(var.StageDir)/bin/llama/ggml-cpu-icelake.dll" />
+        <File Id="FileGgmlCpuAlder" Source="$(var.StageDir)/bin/llama/ggml-cpu-alderlake.dll" />
+        <File Id="FileGgmlCpuSapphire" Source="$(var.StageDir)/bin/llama/ggml-cpu-sapphirerapids.dll" />
+        <File Id="FileGgmlCpuZen4" Source="$(var.StageDir)/bin/llama/ggml-cpu-zen4.dll" />
+        <RemoveFolder Id="RemLlamaDir" On="uninstall" />
       </Component>
     </DirectoryRef>
 
@@ -137,6 +168,7 @@
       <ComponentRef Id="CmpCoreBins" />
       <ComponentRef Id="CmpShims" />
       <ComponentRef Id="CmpWslCompiler" />
+      <ComponentRef Id="CmpLlamaServer" />
       <ComponentRef Id="CmpHelloApp" />
       <ComponentRef Id="CmpHelloWasm" />
       <ComponentRef Id="CmpDocs" />

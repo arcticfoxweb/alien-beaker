@@ -44,7 +44,7 @@
                       "(p \"A private peer-to-peer browser where every page is a self-contained app you can clone, customize with AI, and share directly over I2P — no servers, no trackers, no accounts.\") "
                       "(box :style card "
                       "(h2 \"1. START IN 10 SECONDS\") "
-                      "(p \"Click ENCRYPTED CHAT, PRIVATE NOTES, or ANON BOARD in the AI Builder panel on the right — or type what you want in plain English and hit BUILD.\")) "
+                      "(p \"Click GET 1.5B AI on the right for our fast built-in laptop coder (or SWITCH MODEL for Ollama / API keys), then chat normally or describe any app and hit SEND. Offline Quick Starters work right away too.\")) "
                       "(box :style card "
                       "(h2 \"2. EVERY PAGE IS AN APP YOU OWN\") "
                       "(p \"Click CLONE APP above (or ask the AI) to make an editable copy at your own .b32.i2p address. Open CODE (.ALN) on the right to tweak the code yourself.\")) "

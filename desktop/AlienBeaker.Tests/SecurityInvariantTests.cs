@@ -1,28 +1,33 @@
+using System.Security;
 using System.Text.RegularExpressions;
+using AlienBeaker.Desktop.AI;
 using AlienBeaker.Desktop.Backend;
 using Xunit;
 
 namespace AlienBeaker.Tests;
 
 /// <summary>
-/// Enforces Alien-Beaker's hard architectural security boundary:
-///   1. ZERO clearnet / network APIs in C# desktop code (all networking stays inside Alien -> loopback i2pd)
-///   2. ZERO runtime XAML loaders / dynamic reflection RCE surfaces in C# desktop code
-///   3. Real AlienBackendClient communicates strictly over stdio pipes with build/alien-beaker-desktopd
+/// Enforces Alien Browser's strict architectural security boundary:
+///   1. ZERO network APIs anywhere in guest rendering, tabs, or backend host (`HttpClient` is strictly
+///      confined to the isolated host-only `AI/AlienAiClient.cs`, which enforces loopback-only local AI
+///      and pinned HTTPS+SHA256 model downloads).
+///   2. ZERO runtime XAML loaders / raw sockets / OS shell execution anywhere in C# desktop code.
+///   3. Real AlienBackendClient talks strictly over stdio pipes to compiled zero-libc desktopd and
+///      rejects clearnet navigation fail-closed.
 /// </summary>
 public sealed class SecurityInvariantTests
 {
-    private static readonly (string Pattern, string Reason)[] ForbiddenApis =
+    private static readonly (string Pattern, string Reason, bool AllowInAiClientOnly)[] ForbiddenApis =
     [
-        (@"\bHttpClient\b", "Zero clearnet networking allowed in C# desktop shell"),
-        (@"\bWebClient\b", "Zero clearnet networking allowed in C# desktop shell"),
-        (@"\bHttpWebRequest\b", "Zero clearnet networking allowed in C# desktop shell"),
-        (@"\bSystem\.Net\.Sockets\b", "Zero raw sockets allowed in C# desktop shell"),
-        (@"\bTcpClient\b", "Zero raw TCP allowed in C# desktop shell"),
-        (@"\bUdpClient\b", "Zero raw UDP allowed in C# desktop shell"),
-        (@"\bAvaloniaRuntimeXamlLoader\b", "NEVER parse untrusted peer markup via AvaloniaRuntimeXamlLoader (RCE)"),
-        (@"\bAvaloniaXamlLoader\.Parse\b", "NEVER dynamically parse untrusted XAML strings (RCE)"),
-        (@"\bUseShellExecute\s*=\s*true\b", "Never invoke OS shell from desktop process host"),
+        (@"\bHttpClient\b", "HttpClient is strictly confined to AI/AlienAiClient.cs", true),
+        (@"\bWebClient\b", "Zero WebClient allowed in C# desktop shell", false),
+        (@"\bHttpWebRequest\b", "Zero HttpWebRequest allowed in C# desktop shell", false),
+        (@"\bSystem\.Net\.Sockets\b", "Zero raw sockets allowed in C# desktop shell", false),
+        (@"\bTcpClient\b", "Zero raw TCP allowed in C# desktop shell", false),
+        (@"\bUdpClient\b", "Zero raw UDP allowed in C# desktop shell", false),
+        (@"\bAvaloniaRuntimeXamlLoader\b", "NEVER parse untrusted peer markup via AvaloniaRuntimeXamlLoader (RCE)", false),
+        (@"\bAvaloniaXamlLoader\.Parse\b", "NEVER dynamically parse untrusted XAML strings (RCE)", false),
+        (@"\bUseShellExecute\s*=\s*true\b", "Never invoke OS shell from desktop process host", false),
     ];
 
     internal static string FindRepoRoot()
@@ -54,9 +59,12 @@ public sealed class SecurityInvariantTests
         var violations = new List<string>();
         foreach (var file in csFiles)
         {
+            var rel = Path.GetRelativePath(desktopDir, file).Replace('\\', '/');
+            var isAiClient = string.Equals(rel, "AI/AlienAiClient.cs", StringComparison.Ordinal);
             var text = File.ReadAllText(file);
-            foreach (var (pattern, reason) in ForbiddenApis)
+            foreach (var (pattern, reason, allowInAiClientOnly) in ForbiddenApis)
             {
+                if (allowInAiClientOnly && isAiClient) continue;
                 if (Regex.IsMatch(text, pattern))
                 {
                     violations.Add($"{Path.GetRelativePath(root, file)} matched /{pattern}/ ({reason})");
@@ -65,6 +73,33 @@ public sealed class SecurityInvariantTests
         }
 
         Assert.True(violations.Count == 0, "Security invariant violations:\n" + string.Join("\n", violations));
+    }
+
+    [Fact]
+    public void AiClient_EnforcesLoopbackOnly_PinnedModelUrls_AndChatVsCodeParsing()
+    {
+        // Loopback local AI allowed
+        AlienAiClient.EnsureLoopbackOnly("http://127.0.0.1:11434");
+        AlienAiClient.EnsureLoopbackOnly("http://localhost:1234");
+        // Non-loopback host in Local mode MUST be rejected fail-closed
+        Assert.Throws<SecurityException>(() => AlienAiClient.EnsureLoopbackOnly("http://evil.example.com:11434"));
+        Assert.Throws<SecurityException>(() => AlienAiClient.EnsureLoopbackOnly("http://192.168.1.5:11434"));
+
+        // Pinned HTTPS release model download allowed; unpinned or HTTP rejected fail-closed
+        AlienAiClient.EnsurePinnedModelUrl(ModelCatalog.BuiltInModels[0].DownloadUrl);
+        Assert.Throws<SecurityException>(() => AlienAiClient.EnsurePinnedModelUrl("https://evil.example.com/model.gguf"));
+        Assert.Throws<SecurityException>(() => AlienAiClient.EnsurePinnedModelUrl("http://github.com/arcticfoxweb/alien-browser/releases/download/v0.3.0/x.gguf"));
+
+        // Conversational reply MUST NOT trigger code compile
+        var chat = AlienAiClient.ParseAssistantReply("Hey! Ready to build a private app whenever you are.", "test");
+        Assert.Null(chat.AlienCode);
+        Assert.Contains("Ready to build", chat.ChatMessage);
+
+        // Fenced alien block MUST extract code, canonicalize i64->i32 export ABI, & keep prose clean
+        var build = AlienAiClient.ParseAssistantReply(
+            "Built your timer app:\n\n```alien\n(export-c \"render_aml\" app-render ((in-ptr c-ptr) (in-len i32) (out-buf c-ptr) (out-cap i64)) -> i64)\n(def main () -> i64 0)\n```", "test");
+        Assert.Contains("(export-c \"render_aml\" app-render ((in-ptr c-ptr) (in-len i32) (out-buf c-ptr) (out-cap i32)) -> i32)", build.AlienCode);
+        Assert.Equal("Built your timer app:", build.ChatMessage);
     }
 
     [Fact]
@@ -81,6 +116,7 @@ public sealed class SecurityInvariantTests
         var seed = drives.Drives[0];
         Assert.EndsWith(".b32.i2p", seed.DriveAddr);
         Assert.Equal(60, seed.DriveAddr.Length);
+        Assert.False(seed.Writable); // Welcome landing page MUST stay read-only so it never gets overwritten!
 
         var status = await client.GetI2pStatusAsync();
         Assert.True(status.Ok);

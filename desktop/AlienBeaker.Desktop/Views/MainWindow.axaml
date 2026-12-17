@@ -224,8 +224,196 @@
             </Border>
           </Grid>
 
-          <!-- MODE 0: TACTICAL AGENT COMMAND TERMINAL (ZERO BUBBLES) -->
+          <!-- MODE 0: REAL CONVERSATIONAL AI BUILDER + MODEL PICKER (ZERO BUBBLES) -->
           <DockPanel IsVisible="{Binding IsAgentTabActive}">
+            <!-- Top Compact Engine Status Bar + Expandable Model Picker -->
+            <StackPanel DockPanel.Dock="Top" Spacing="0">
+              <Border Background="#0d1218" BorderBrush="#222b33" BorderThickness="0,0,0,1" Padding="8,6">
+                <Grid ColumnDefinitions="*,Auto,Auto">
+                  <TextBlock Grid.Column="0" Text="{Binding AiStatusBadge}"
+                             FontFamily="Monospace" FontSize="10" FontWeight="Bold"
+                             Foreground="{Binding AiStatusForeground}" VerticalAlignment="Center"
+                             TextTrimming="CharacterEllipsis" />
+                  <Button Grid.Column="1" x:Name="QuickDownloadAiBtn" Click="OnQuickDownloadAiClick"
+                          IsVisible="{Binding ShowQuickDownloadBtn}"
+                          Background="#0b1c12" Foreground="#56c77e" BorderBrush="#2f7a4b" BorderThickness="1"
+                          CornerRadius="0" Padding="8,3" Margin="6,0,0,0"
+                          ToolTip.Tip="Download our fast built-in laptop Alien Coder model (100% local, zero API key)">
+                    <TextBlock Text="{Binding QuickDownloadBtnLabel}" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                  </Button>
+                  <Button Grid.Column="2" x:Name="ModelPickerToggleBtn" Click="OnToggleModelPickerClick"
+                          Background="#141a21" Foreground="#f0b849" BorderBrush="#3a4854" BorderThickness="1"
+                          CornerRadius="0" Padding="8,3" Margin="5,0,0,0"
+                          ToolTip.Tip="Switch between Built-in Local AI, Ollama/LM Studio, Cloud API Key, or External MCP">
+                    <TextBlock Text="{Binding ModelPickerToggleLabel}" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                  </Button>
+                </Grid>
+              </Border>
+
+              <!-- Live Model Download Progress Bar (only visible during download) -->
+              <Border IsVisible="{Binding IsDownloadingModel}" Background="#091310" BorderBrush="#245c38"
+                      BorderThickness="0,0,0,1" Padding="8,6">
+                <StackPanel Spacing="4">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0" Text="{Binding DownloadStatusText}" FontFamily="Monospace" FontSize="10"
+                               Foreground="#cde8d6" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Click="OnCancelDownloadClick" Background="#1e0b0b" Foreground="#f26b6b"
+                            BorderBrush="#7a2a2a" BorderThickness="1" CornerRadius="0" Padding="6,2" Margin="6,0,0,0">
+                      <TextBlock Text="CANCEL" FontFamily="Monospace" FontSize="9" FontWeight="Bold" />
+                    </Button>
+                  </Grid>
+                  <ProgressBar Minimum="0" Maximum="100" Value="{Binding DownloadPercent}" Height="6"
+                               Background="#11161d" Foreground="#56c77e" CornerRadius="0" />
+                </StackPanel>
+              </Border>
+
+              <!-- Expandable 4-Mode Tactical Model Picker -->
+              <Border IsVisible="{Binding IsModelPickerOpen}" Background="#080c10" BorderBrush="#d99b26"
+                      BorderThickness="0,0,0,1" Padding="10,8">
+                <StackPanel Spacing="8">
+                  <!-- 4 Provider Mode Buttons -->
+                  <Grid ColumnDefinitions="*,*,*,*">
+                    <Button Grid.Column="0" Click="OnSelectBuiltInMode" Background="{Binding BuiltInModeBg}"
+                            Foreground="#f0b849" BorderBrush="#2e3944" BorderThickness="1" CornerRadius="0"
+                            Padding="4,5" Margin="0,0,3,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                      <TextBlock Text="BUILT-IN" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                    </Button>
+                    <Button Grid.Column="1" Click="OnSelectLocalServerMode" Background="{Binding LocalServerModeBg}"
+                            Foreground="#56c77e" BorderBrush="#2e3944" BorderThickness="1" CornerRadius="0"
+                            Padding="4,5" Margin="0,0,3,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                      <TextBlock Text="OLLAMA" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                    </Button>
+                    <Button Grid.Column="2" Click="OnSelectCloudApiMode" Background="{Binding CloudApiModeBg}"
+                            Foreground="#d8e0e7" BorderBrush="#2e3944" BorderThickness="1" CornerRadius="0"
+                            Padding="4,5" Margin="0,0,3,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                      <TextBlock Text="API KEY" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                    </Button>
+                    <Button Grid.Column="3" Click="OnSelectMcpMode" Background="{Binding McpModeBg}"
+                            Foreground="#9aaab8" BorderBrush="#2e3944" BorderThickness="1" CornerRadius="0"
+                            Padding="4,5" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                      <TextBlock Text="MCP" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                    </Button>
+                  </Grid>
+
+                  <!-- PANEL A: BUILT-IN BUNDLED LLAMA-SERVER -->
+                  <StackPanel IsVisible="{Binding IsProviderBuiltIn}" Spacing="6">
+                    <TextBlock Text="Runs 100% locally via bundled llama-server (zero Ollama, zero cloud):"
+                               FontFamily="Monospace" FontSize="10" Foreground="#9aaab8" TextWrapping="Wrap" />
+                    <Button Click="OnPickModel15B" Background="#10151c" BorderBrush="{Binding Model15BBorder}"
+                            BorderThickness="1" CornerRadius="0" Padding="8,6" HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left">
+                      <StackPanel Spacing="1">
+                        <TextBlock Text="ALIEN CODER 1.5B · FAST LAPTOP (941 MB)" FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#f0b849" />
+                        <TextBlock Text="~1.4 GB RAM · ~25 tok/s on any CPU-only laptop · SHA-256 verified" FontFamily="Monospace" FontSize="9" Foreground="#8092a3" />
+                      </StackPanel>
+                    </Button>
+                    <Button Click="OnPickModelCustom" Background="#10151c" BorderBrush="{Binding ModelCustomBorder}"
+                            BorderThickness="1" CornerRadius="0" Padding="8,5" HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left">
+                      <TextBlock Text="LOAD MY OWN LOCAL .GGUF FILE..." FontFamily="Monospace" FontSize="10" FontWeight="SemiBold" Foreground="#c5d0da" />
+                    </Button>
+                    <TextBox IsVisible="{Binding IsBuiltInCustomSelected}" Text="{Binding CustomGgufPath}"
+                             Watermark="Full path to any .gguf model file on disk..."
+                             FontFamily="Monospace" FontSize="11" Background="#07090b" Foreground="#d8e0e7"
+                             BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="6,5" />
+                    <TextBlock Text="{Binding LaptopSafetyHint}" FontFamily="Monospace" FontSize="9" Foreground="#6e7f8e" />
+                    <Grid ColumnDefinitions="*,Auto">
+                      <Button Grid.Column="0" Click="OnQuickDownloadAiClick" Background="#0b1c12" Foreground="#56c77e"
+                              BorderBrush="#2f7a4b" BorderThickness="1" CornerRadius="0" Padding="10,6"
+                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                        <TextBlock Text="{Binding BuiltInActionLabel}" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                      </Button>
+                      <Button Grid.Column="1" Click="OnStopLocalEngineClick" IsVisible="{Binding IsLocalEngineRunning}"
+                              Background="#1e0b0b" Foreground="#f26b6b" BorderBrush="#7a2a2a" BorderThickness="1"
+                              CornerRadius="0" Padding="8,6" Margin="5,0,0,0" ToolTip.Tip="Stop llama-server &amp; free RAM">
+                        <TextBlock Text="STOP" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                      </Button>
+                    </Grid>
+                  </StackPanel>
+
+                  <!-- PANEL B: LOCAL SERVER (OLLAMA / LM STUDIO / LLAMA.CPP ON 127.0.0.1) -->
+                  <StackPanel IsVisible="{Binding IsProviderLocalServer}" Spacing="6">
+                    <WrapPanel Orientation="Horizontal">
+                      <Button Click="OnPresetOllama" Background="#12171d" Foreground="#56c77e" BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="7,3" Margin="0,0,4,4">
+                        <TextBlock Text="Ollama :11434" FontFamily="Monospace" FontSize="10" />
+                      </Button>
+                      <Button Click="OnPresetLmStudio" Background="#12171d" Foreground="#f0b849" BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="7,3" Margin="0,0,4,4">
+                        <TextBlock Text="LM Studio :1234" FontFamily="Monospace" FontSize="10" />
+                      </Button>
+                      <Button Click="OnPresetLlamaCpp" Background="#12171d" Foreground="#c5d0da" BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="7,3" Margin="0,0,0,4">
+                        <TextBlock Text="llama.cpp :8080" FontFamily="Monospace" FontSize="10" />
+                      </Button>
+                    </WrapPanel>
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBox Grid.Column="0" Text="{Binding LocalServerUrl}" Watermark="http://127.0.0.1:11434"
+                               FontFamily="Monospace" FontSize="11" Background="#07090b" Foreground="#d8e0e7"
+                               BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="6,5" />
+                      <Button Grid.Column="1" Click="OnScanLocalModelsClick" Background="#141a21" Foreground="#f0b849"
+                              BorderBrush="#3a4854" BorderThickness="1" CornerRadius="0" Padding="8,5" Margin="4,0,0,0">
+                        <TextBlock Text="SCAN" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                      </Button>
+                    </Grid>
+                    <ComboBox ItemsSource="{Binding DiscoveredLocalModels}" SelectedItem="{Binding LocalServerModel}"
+                              PlaceholderText="Detected local models..." FontFamily="Monospace" FontSize="11"
+                              HorizontalAlignment="Stretch" CornerRadius="0" />
+                    <TextBox Text="{Binding LocalServerModel}" Watermark="Model name (e.g. qwen2.5-coder:7b)"
+                             FontFamily="Monospace" FontSize="11" Background="#07090b" Foreground="#d8e0e7"
+                             BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="6,5" />
+                    <Button Click="OnSaveLocalServerClick" Background="#0b1c12" Foreground="#56c77e"
+                            BorderBrush="#2f7a4b" BorderThickness="1" CornerRadius="0" Padding="10,6"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                      <TextBlock Text="USE THIS LOCAL SERVER" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                    </Button>
+                    <TextBlock Text="{Binding LocalScanStatus}" FontFamily="Monospace" FontSize="9" Foreground="#8092a3" TextWrapping="Wrap" />
+                  </StackPanel>
+
+                  <!-- PANEL C: CLOUD API KEY (ZERO LAPTOP RAM) -->
+                  <StackPanel IsVisible="{Binding IsProviderCloudApi}" Spacing="6">
+                    <TextBlock Text="Zero laptop RAM — guest .b32.i2p apps stay 100% blocked from clearnet:"
+                               FontFamily="Monospace" FontSize="9" Foreground="#9aaab8" TextWrapping="Wrap" />
+                    <WrapPanel Orientation="Horizontal">
+                      <Button Click="OnPresetOpenRouter" Background="#12171d" Foreground="#f0b849" BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="7,3" Margin="0,0,4,4">
+                        <TextBlock Text="OpenRouter" FontFamily="Monospace" FontSize="10" />
+                      </Button>
+                      <Button Click="OnPresetOpenAi" Background="#12171d" Foreground="#56c77e" BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="7,3" Margin="0,0,4,4">
+                        <TextBlock Text="OpenAI" FontFamily="Monospace" FontSize="10" />
+                      </Button>
+                      <Button Click="OnPresetAnthropic" Background="#12171d" Foreground="#d8e0e7" BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="7,3" Margin="0,0,4,4">
+                        <TextBlock Text="Claude" FontFamily="Monospace" FontSize="10" />
+                      </Button>
+                      <Button Click="OnPresetGemini" Background="#12171d" Foreground="#9aaab8" BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="7,3" Margin="0,0,0,4">
+                        <TextBlock Text="Gemini" FontFamily="Monospace" FontSize="10" />
+                      </Button>
+                    </WrapPanel>
+                    <TextBox Text="{Binding CloudEndpointUrl}" Watermark="https://..." FontFamily="Monospace" FontSize="10"
+                             Background="#07090b" Foreground="#d8e0e7" BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="6,4" />
+                    <TextBox Text="{Binding CloudModel}" Watermark="Model ID..." FontFamily="Monospace" FontSize="10"
+                             Background="#07090b" Foreground="#d8e0e7" BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="6,4" />
+                    <TextBox Text="{Binding CloudApiKey}" PasswordChar="•" Watermark="Paste API key (stored locally only)..."
+                             FontFamily="Monospace" FontSize="10" Background="#07090b" Foreground="#56c77e"
+                             BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="6,4" />
+                    <Button Click="OnSaveCloudApiClick" Background="#0b1c12" Foreground="#56c77e"
+                            BorderBrush="#2f7a4b" BorderThickness="1" CornerRadius="0" Padding="10,6"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                      <TextBlock Text="SAVE &amp; USE API KEY" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                    </Button>
+                    <TextBlock Text="{Binding CloudSaveStatus}" FontFamily="Monospace" FontSize="9" Foreground="#8092a3" TextWrapping="Wrap" />
+                  </StackPanel>
+
+                  <!-- PANEL D: EXTERNAL MCP (CLAUDE CODE / CURSOR / WINDSURF) -->
+                  <StackPanel IsVisible="{Binding IsProviderMcp}" Spacing="6">
+                    <TextBlock Text="Let Claude Code, Cursor, or Windsurf drive Alien Browser directly over MCP with live hot-reload."
+                               FontFamily="Monospace" FontSize="10" Foreground="#9aaab8" TextWrapping="Wrap" />
+                    <Button Click="OnSelectMcpTab" Background="#1f190b" Foreground="#f0b849"
+                            BorderBrush="#d99b26" BorderThickness="1" CornerRadius="0" Padding="10,6"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                      <TextBlock Text="OPEN CONNECT AI (MCP) SETUP" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                    </Button>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+
             <!-- Bottom Quick Starters + Plain-English Prompt Bar -->
             <Border DockPanel.Dock="Bottom" Background="#080b0e" BorderBrush="#222b33" BorderThickness="0,1,0,0" Padding="10,8">
               <StackPanel Spacing="6">
@@ -260,14 +448,14 @@
                   </Border>
                   <TextBox Grid.Column="1" x:Name="VibePromptBox"
                            Text="{Binding VibePromptText}"
-                           Watermark="Describe the app you want to build..."
+                           Watermark="Chat or describe an app to build..."
                            KeyDown="OnAgentPromptKeyDown"
                            Background="#07090b" Foreground="#d8e0e7" BorderBrush="#263038" BorderThickness="1"
                            FontFamily="Monospace" CornerRadius="0" Padding="8,7" FontSize="12" />
                   <Button Grid.Column="2" x:Name="MutateButton" Click="OnPromptMutateClick"
                           Background="#1f190b" Foreground="#f0b849" BorderBrush="#d99b26" BorderThickness="1"
                           CornerRadius="0" Padding="14,7" Margin="4,0,0,0">
-                    <TextBlock Text="BUILD" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
+                    <TextBlock Text="SEND" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
                   </Button>
                 </Grid>
               </StackPanel>

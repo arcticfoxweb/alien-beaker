@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+using AlienBeaker.Desktop.AI;
 using AlienBeaker.Desktop.Backend;
 using AlienBeaker.Desktop.Rendering;
 using Avalonia.Controls;
@@ -139,6 +140,12 @@ public sealed class BrowserTabViewModel : INotifyPropertyChanged
 public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsyncDisposable, IDisposable
 {
     private readonly AlienBackendClient _backend;
+    private readonly AlienAiClient _aiClient = new();
+    private readonly LocalLlamaServerHost _llamaHost;
+    private readonly AiSettings _aiSettings;
+    private readonly List<AiChatTurn> _llmHistory = new();
+    private CancellationTokenSource? _downloadCts;
+    private string _cheatsheetCache = string.Empty;
     private BrowserTabViewModel? _activeTab;
     private Control? _viewportContent;
     private Bitmap? _activePixelBitmap;
@@ -167,6 +174,16 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     private string _i2pStatusText = "I2P: CHECKING...";
     private string _i2pStatusTooltip = "Checking local I2P router at 127.0.0.1:7656...";
     private string _copyMcpButtonLabel = "COPY MCP CONFIG";
+    private bool _isModelPickerOpen;
+    private bool _isDownloadingModel;
+    private double _downloadPercent;
+    private string _downloadStatusText = string.Empty;
+    private string _localScanStatus = "Click SCAN LOCAL to detect Ollama or LM Studio on 127.0.0.1";
+    private string _cloudSaveStatus = string.Empty;
+    private string _aiStatusBadge = "LOCAL 1.5B · READY TO DOWNLOAD";
+    private string _aiStatusForeground = "#f0b849";
+    private bool _showQuickDownloadBtn = true;
+    private string _quickDownloadBtnLabel = "GET 1.5B AI";
     private string _telemetryText = "Ready — sandbox locked";
     private string _bannerText = string.Empty;
     private bool _hasBanner;
@@ -175,17 +192,463 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     public MainWindowViewModel(AlienBackendClient backend)
     {
         _backend = backend;
+        _llamaHost = new LocalLlamaServerHost(backend.RepoRoot);
+        _aiSettings = AiSettings.Load();
+        LoadCheatsheet();
+        RefreshAiUiState();
         ChatMessages.Add(new ChatMessageViewModel
         {
             Role = "Alien AI",
-            Body = "Pick a Quick Starter below or tell me what kind of private app you want. I'll automatically clone this page into your own copy, compile it in under a second, and show it live on the left.",
-            Meta = "Offline AI ready · Plug in Claude/Cursor in CONNECT AI",
+            Body = IsRealLlmReadyWithoutDownload
+                ? "Ready! Chat with me normally or describe any private app you want to build — I'll write the Alien code, compile it, and load it live on the left."
+                : "Hey! Click GET 1.5B AI above for our fast built-in laptop coder (~940 MB, runs 100% offline), click SWITCH MODEL to connect Ollama / an API key, or try an offline Quick Starter below right now.",
+            Meta = "Built-in local AI · Ollama / LM Studio · Cloud API · External MCP",
             IsUser = false,
         });
     }
 
     public ObservableCollection<BrowserTabViewModel> Tabs { get; } = new();
     public ObservableCollection<ChatMessageViewModel> ChatMessages { get; } = new();
+    public ObservableCollection<string> DiscoveredLocalModels { get; } = new();
+
+    private void LoadCheatsheet()
+    {
+        try
+        {
+            var p = Path.Combine(_backend.RepoRoot, "docs", "ALIEN_LLM_CHEATSHEET.md");
+            if (File.Exists(p)) _cheatsheetCache = File.ReadAllText(p);
+        }
+        catch { /* optional */ }
+    }
+
+    public bool IsRealLlmReadyWithoutDownload => _aiSettings.Provider switch
+    {
+        AiProviderKind.BuiltInLocal => ModelCatalog.ResolveActiveGgufPath(_aiSettings, _backend.RepoRoot) is not null,
+        AiProviderKind.LocalServer => !string.IsNullOrWhiteSpace(_aiSettings.LocalServerUrl),
+        AiProviderKind.CloudApi => !string.IsNullOrWhiteSpace(_aiSettings.CloudApiKey),
+        _ => false,
+    };
+
+    public bool IsModelPickerOpen
+    {
+        get => _isModelPickerOpen;
+        set { _isModelPickerOpen = value; OnPropertyChanged(); OnPropertyChanged(nameof(ModelPickerToggleLabel)); }
+    }
+
+    public string ModelPickerToggleLabel => IsModelPickerOpen ? "HIDE PICKER" : "SWITCH MODEL";
+
+    public string AiStatusBadge
+    {
+        get => _aiStatusBadge;
+        private set { _aiStatusBadge = value; OnPropertyChanged(); }
+    }
+
+    public string AiStatusForeground
+    {
+        get => _aiStatusForeground;
+        private set { _aiStatusForeground = value; OnPropertyChanged(); }
+    }
+
+    public bool ShowQuickDownloadBtn
+    {
+        get => _showQuickDownloadBtn;
+        private set { _showQuickDownloadBtn = value; OnPropertyChanged(); }
+    }
+
+    public string QuickDownloadBtnLabel
+    {
+        get => _quickDownloadBtnLabel;
+        private set { _quickDownloadBtnLabel = value; OnPropertyChanged(); }
+    }
+
+    public bool IsDownloadingModel
+    {
+        get => _isDownloadingModel;
+        private set { _isDownloadingModel = value; OnPropertyChanged(); OnPropertyChanged(nameof(ShowQuickDownloadBtn)); }
+    }
+
+    public double DownloadPercent
+    {
+        get => _downloadPercent;
+        private set { _downloadPercent = value; OnPropertyChanged(); }
+    }
+
+    public string DownloadStatusText
+    {
+        get => _downloadStatusText;
+        private set { _downloadStatusText = value; OnPropertyChanged(); }
+    }
+
+    public bool IsProviderBuiltIn => _aiSettings.Provider == AiProviderKind.BuiltInLocal;
+    public bool IsProviderLocalServer => _aiSettings.Provider == AiProviderKind.LocalServer;
+    public bool IsProviderCloudApi => _aiSettings.Provider == AiProviderKind.CloudApi;
+    public bool IsProviderMcp => _aiSettings.Provider == AiProviderKind.ExternalMcp;
+
+    public string BuiltInModeBg => IsProviderBuiltIn ? "#1f190b" : "#11161d";
+    public string LocalServerModeBg => IsProviderLocalServer ? "#1f190b" : "#11161d";
+    public string CloudApiModeBg => IsProviderCloudApi ? "#1f190b" : "#11161d";
+    public string McpModeBg => IsProviderMcp ? "#1f190b" : "#11161d";
+
+    public bool IsBuiltIn15BSelected => string.Equals(_aiSettings.BuiltInModelId, "alien-coder-1.5b", StringComparison.OrdinalIgnoreCase);
+    public bool IsBuiltIn3BSelected => string.Equals(_aiSettings.BuiltInModelId, "alien-coder-3b", StringComparison.OrdinalIgnoreCase);
+    public bool IsBuiltInCustomSelected => string.Equals(_aiSettings.BuiltInModelId, "custom", StringComparison.OrdinalIgnoreCase);
+
+    public string Model15BBorder => IsBuiltIn15BSelected ? "#d99b26" : "#263038";
+    public string Model3BBorder => IsBuiltIn3BSelected ? "#d99b26" : "#263038";
+    public string ModelCustomBorder => IsBuiltInCustomSelected ? "#d99b26" : "#263038";
+
+    public string BuiltInActionLabel
+    {
+        get
+        {
+            if (IsDownloadingModel) return "DOWNLOADING...";
+            var path = ModelCatalog.ResolveActiveGgufPath(_aiSettings, _backend.RepoRoot);
+            if (path is null)
+            {
+                if (IsBuiltInCustomSelected) return "SELECT VALID .GGUF PATH";
+                var entry = ModelCatalog.GetById(_aiSettings.BuiltInModelId);
+                return $"DOWNLOAD {entry.Id.Replace("alien-coder-", "").ToUpperInvariant()} ({entry.SizeLabel})";
+            }
+            return _llamaHost.IsRunning && string.Equals(_llamaHost.LoadedModelPath, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)
+                ? "ENGINE RUNNING (RELOAD)"
+                : "START LOCAL ENGINE";
+        }
+    }
+
+    public bool IsLocalEngineRunning => _llamaHost.IsRunning;
+    public string LaptopSafetyHint => $"Laptop guard: {_aiSettings.CpuThreads} CPU threads · {_aiSettings.ContextSize} ctx · 127.0.0.1 only";
+
+    public string CustomGgufPath
+    {
+        get => _aiSettings.CustomGgufPath;
+        set { _aiSettings.CustomGgufPath = value ?? string.Empty; _aiSettings.Save(); OnPropertyChanged(); RefreshAiUiState(); }
+    }
+
+    public string LocalServerUrl
+    {
+        get => _aiSettings.LocalServerUrl;
+        set { _aiSettings.LocalServerUrl = value ?? string.Empty; OnPropertyChanged(); }
+    }
+
+    public string LocalServerModel
+    {
+        get => _aiSettings.LocalServerModel;
+        set { _aiSettings.LocalServerModel = value ?? string.Empty; OnPropertyChanged(); }
+    }
+
+    public string LocalScanStatus
+    {
+        get => _localScanStatus;
+        private set { _localScanStatus = value; OnPropertyChanged(); }
+    }
+
+    public string CloudEndpointUrl
+    {
+        get => _aiSettings.CloudEndpointUrl;
+        set { _aiSettings.CloudEndpointUrl = value ?? string.Empty; OnPropertyChanged(); }
+    }
+
+    public string CloudApiKey
+    {
+        get => _aiSettings.CloudApiKey;
+        set { _aiSettings.CloudApiKey = value ?? string.Empty; OnPropertyChanged(); }
+    }
+
+    public string CloudModel
+    {
+        get => _aiSettings.CloudModel;
+        set { _aiSettings.CloudModel = value ?? string.Empty; OnPropertyChanged(); }
+    }
+
+    public string CloudSaveStatus
+    {
+        get => _cloudSaveStatus;
+        private set { _cloudSaveStatus = value; OnPropertyChanged(); }
+    }
+
+    public void SelectAiProvider(AiProviderKind kind)
+    {
+        _aiSettings.Provider = kind;
+        _aiSettings.Save();
+        if (kind != AiProviderKind.BuiltInLocal) _llamaHost.Stop();
+        RefreshAiUiState();
+    }
+
+    public void SelectBuiltInModel(string modelId)
+    {
+        _aiSettings.Provider = AiProviderKind.BuiltInLocal;
+        _aiSettings.BuiltInModelId = modelId;
+        _aiSettings.Save();
+        RefreshAiUiState();
+    }
+
+    public void ApplyLocalServerPreset(string url, string defaultModel)
+    {
+        _aiSettings.Provider = AiProviderKind.LocalServer;
+        LocalServerUrl = url;
+        if (string.IsNullOrWhiteSpace(LocalServerModel)) LocalServerModel = defaultModel;
+        _aiSettings.Save();
+        RefreshAiUiState();
+    }
+
+    public void SaveLocalServerConfig()
+    {
+        try
+        {
+            AlienAiClient.EnsureLoopbackOnly(LocalServerUrl);
+            _aiSettings.Provider = AiProviderKind.LocalServer;
+            _aiSettings.Save();
+            LocalScanStatus = $"Saved! Using {LocalServerModel} @ {LocalServerUrl}";
+            RefreshAiUiState();
+        }
+        catch (Exception ex)
+        {
+            LocalScanStatus = ex.Message;
+        }
+    }
+
+    public async Task ScanLocalServerModelsAsync(CancellationToken ct = default)
+    {
+        LocalScanStatus = $"Scanning {LocalServerUrl}...";
+        try
+        {
+            var models = await _aiClient.DiscoverLocalModelsAsync(LocalServerUrl, ct);
+            DiscoveredLocalModels.Clear();
+            foreach (var m in models) DiscoveredLocalModels.Add(m);
+            if (models.Count > 0)
+            {
+                var preferred = models.FirstOrDefault(m => m.Contains("alien", StringComparison.OrdinalIgnoreCase))
+                    ?? models.FirstOrDefault(m => m.Contains("coder", StringComparison.OrdinalIgnoreCase))
+                    ?? models[0];
+                LocalServerModel = preferred;
+                _aiSettings.Provider = AiProviderKind.LocalServer;
+                _aiSettings.Save();
+                LocalScanStatus = $"Found {models.Count} local model(s) — selected '{preferred}'";
+            }
+            else
+            {
+                LocalScanStatus = $"No server responding at {LocalServerUrl}. Start Ollama/LM Studio or use Built-in Local.";
+            }
+            RefreshAiUiState();
+        }
+        catch (Exception ex)
+        {
+            LocalScanStatus = ex.Message;
+        }
+    }
+
+    public void SelectCloudPreset(CloudApiPreset preset)
+    {
+        _aiSettings.CloudPreset = preset;
+        var (ep, mdl) = AiSettings.GetCloudPresetDefaults(preset);
+        CloudEndpointUrl = ep;
+        CloudModel = mdl;
+        _aiSettings.Save();
+        CloudSaveStatus = $"Preset: {preset} — paste your API key and click SAVE.";
+        RefreshAiUiState();
+    }
+
+    public void SaveCloudApiConfig()
+    {
+        if (string.IsNullOrWhiteSpace(CloudApiKey))
+        {
+            CloudSaveStatus = "Paste an API key first.";
+            return;
+        }
+        if (!Uri.TryCreate(CloudEndpointUrl, UriKind.Absolute, out var u) || u.Scheme != "https")
+        {
+            CloudSaveStatus = "Cloud endpoint must start with https://";
+            return;
+        }
+        _aiSettings.Provider = AiProviderKind.CloudApi;
+        _aiSettings.Save();
+        _llamaHost.Stop();
+        CloudSaveStatus = $"Saved! Using {CloudModel} ({_aiSettings.CloudPreset}).";
+        RefreshAiUiState();
+    }
+
+    public void StopBuiltInEngine()
+    {
+        _llamaHost.Stop();
+        RefreshAiUiState();
+        ChatMessages.Add(new ChatMessageViewModel
+        {
+            Role = "Alien AI",
+            Body = "Stopped the local AI engine and freed RAM.",
+            Meta = "Click START LOCAL ENGINE or send a message to boot it again anytime.",
+        });
+    }
+
+    public void CancelModelDownload()
+    {
+        _downloadCts?.Cancel();
+    }
+
+    public async Task DownloadOrStartBuiltInModelAsync()
+    {
+        if (IsDownloadingModel) return;
+        _aiSettings.Provider = AiProviderKind.BuiltInLocal;
+        _aiSettings.Save();
+
+        var existing = ModelCatalog.ResolveActiveGgufPath(_aiSettings, _backend.RepoRoot);
+        if (existing is null)
+        {
+            if (IsBuiltInCustomSelected)
+            {
+                BannerText = "Custom GGUF file not found — check the file path in SWITCH MODEL.";
+                return;
+            }
+            var entry = ModelCatalog.GetById(_aiSettings.BuiltInModelId);
+            _downloadCts?.Dispose();
+            _downloadCts = new CancellationTokenSource();
+            IsDownloadingModel = true;
+            DownloadPercent = 0;
+            DownloadStatusText = $"Preparing download for {entry.DisplayName}...";
+            RefreshAiUiState();
+            try
+            {
+                var prog = new Progress<ModelDownloadProgress>(p =>
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        DownloadPercent = p.Percent;
+                        DownloadStatusText = p.StatusText;
+                    });
+                });
+                existing = await _aiClient.DownloadBuiltInModelAsync(entry, prog, _downloadCts.Token);
+                ChatMessages.Add(new ChatMessageViewModel
+                {
+                    Role = "Alien AI",
+                    Body = $"Downloaded and SHA-256 verified **{entry.DisplayName}**! Starting local engine...",
+                    Meta = existing,
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                DownloadStatusText = "Download cancelled.";
+                return;
+            }
+            catch (Exception ex)
+            {
+                DownloadStatusText = $"Download failed: {ex.Message}";
+                ChatMessages.Add(new ChatMessageViewModel
+                {
+                    Role = "Alien AI",
+                    Body = $"Model download failed: {ex.Message}",
+                    IsError = true,
+                });
+                return;
+            }
+            finally
+            {
+                IsDownloadingModel = false;
+                RefreshAiUiState();
+            }
+        }
+
+        // Start bundled llama-server with safe laptop caps
+        IsBusy = true;
+        DownloadStatusText = $"Loading {Path.GetFileName(existing)} into local llama-server...";
+        try
+        {
+            var baseUrl = await _llamaHost.EnsureStartedAsync(
+                existing, _aiSettings.CpuThreads, _aiSettings.ContextSize,
+                _aiClient.ProbeLlamaHealthAsync);
+            DownloadStatusText = string.Empty;
+            IsModelPickerOpen = false;
+            RefreshAiUiState();
+            ChatMessages.Add(new ChatMessageViewModel
+            {
+                Role = "Alien AI",
+                Body = "Local AI engine is online and ready! Talk to me normally or ask me to build any custom Alien app.",
+                Meta = $"{Path.GetFileName(existing)} · {baseUrl} · {_aiSettings.CpuThreads} threads",
+            });
+        }
+        catch (Exception ex)
+        {
+            DownloadStatusText = $"Engine failed: {ex.Message}";
+            ChatMessages.Add(new ChatMessageViewModel
+            {
+                Role = "Alien AI",
+                Body = $"Could not start local AI engine: {ex.Message}",
+                IsError = true,
+            });
+        }
+        finally
+        {
+            IsBusy = false;
+            RefreshAiUiState();
+        }
+    }
+
+    public void RefreshAiUiState()
+    {
+        var gguf = ModelCatalog.ResolveActiveGgufPath(_aiSettings, _backend.RepoRoot);
+        var entry = ModelCatalog.GetById(_aiSettings.BuiltInModelId);
+        var shortTag = IsBuiltInCustomSelected ? "CUSTOM" : (IsBuiltIn3BSelected ? "3B" : "1.5B");
+
+        switch (_aiSettings.Provider)
+        {
+            case AiProviderKind.BuiltInLocal:
+                if (_llamaHost.IsRunning)
+                {
+                    AiStatusBadge = $"LOCAL {shortTag} · ONLINE";
+                    AiStatusForeground = "#56c77e";
+                    ShowQuickDownloadBtn = false;
+                }
+                else if (gguf is not null)
+                {
+                    AiStatusBadge = $"LOCAL {shortTag} · READY (IDLE)";
+                    AiStatusForeground = "#56c77e";
+                    ShowQuickDownloadBtn = false;
+                }
+                else
+                {
+                    AiStatusBadge = $"LOCAL {shortTag} · NOT DOWNLOADED";
+                    AiStatusForeground = "#f0b849";
+                    ShowQuickDownloadBtn = !IsDownloadingModel && !IsBuiltInCustomSelected;
+                    QuickDownloadBtnLabel = $"GET {shortTag} AI";
+                }
+                break;
+
+            case AiProviderKind.LocalServer:
+                AiStatusBadge = $"LOCAL SERVER · {_aiSettings.LocalServerModel}";
+                AiStatusForeground = "#56c77e";
+                ShowQuickDownloadBtn = false;
+                break;
+
+            case AiProviderKind.CloudApi:
+                var hasKey = !string.IsNullOrWhiteSpace(_aiSettings.CloudApiKey);
+                AiStatusBadge = hasKey ? $"API · {_aiSettings.CloudPreset}" : "API · KEY NEEDED";
+                AiStatusForeground = hasKey ? "#56c77e" : "#f0b849";
+                ShowQuickDownloadBtn = false;
+                break;
+
+            case AiProviderKind.ExternalMcp:
+                AiStatusBadge = "EXTERNAL MCP (CONNECT AI)";
+                AiStatusForeground = "#9aaab8";
+                ShowQuickDownloadBtn = false;
+                break;
+        }
+
+        OnPropertyChanged(nameof(IsProviderBuiltIn));
+        OnPropertyChanged(nameof(IsProviderLocalServer));
+        OnPropertyChanged(nameof(IsProviderCloudApi));
+        OnPropertyChanged(nameof(IsProviderMcp));
+        OnPropertyChanged(nameof(BuiltInModeBg));
+        OnPropertyChanged(nameof(LocalServerModeBg));
+        OnPropertyChanged(nameof(CloudApiModeBg));
+        OnPropertyChanged(nameof(McpModeBg));
+        OnPropertyChanged(nameof(IsBuiltIn15BSelected));
+        OnPropertyChanged(nameof(IsBuiltIn3BSelected));
+        OnPropertyChanged(nameof(IsBuiltInCustomSelected));
+        OnPropertyChanged(nameof(Model15BBorder));
+        OnPropertyChanged(nameof(Model3BBorder));
+        OnPropertyChanged(nameof(ModelCustomBorder));
+        OnPropertyChanged(nameof(BuiltInActionLabel));
+        OnPropertyChanged(nameof(IsLocalEngineRunning));
+        OnPropertyChanged(nameof(IsRealLlmReadyWithoutDownload));
+    }
 
     public string DrivesWatchPath => Path.Combine(_backend.RepoRoot, "build", "drives");
 
@@ -619,8 +1082,11 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
         try
         {
             var forkName = string.IsNullOrWhiteSpace(newName) ? $"{ActiveTab.Name}_fork" : newName.Trim();
+            _ignoreDiskUntilUtc = DateTime.UtcNow.AddMilliseconds(600);
             var snap = await _backend.ForkDriveAsync(ActiveTab.DriveAddr, forkName, keySeed, "forked-local", ct);
+            _ignoreDiskUntilUtc = DateTime.UtcNow.AddMilliseconds(600);
             UpsertAndActivateTab(snap);
+            RecordSeenAlnMtime(snap.DriveAddr);
             TelemetryText = $"Cloned into your own editable copy ({ActiveTab.Name})";
             ChatMessages.Add(new ChatMessageViewModel
             {
@@ -639,6 +1105,52 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
         }
     }
 
+    public async Task RunQuickStarterAsync(string starterPrompt, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(starterPrompt) || ActiveTab is null) return;
+        if (starterPrompt.Contains("explain", StringComparison.OrdinalIgnoreCase))
+        {
+            await SendAgentChatAsync(starterPrompt, ct);
+            return;
+        }
+
+        // If user already has a real LLM running or configured (Ollama / Cloud API), let the real AI build it;
+        // otherwise give instant 100% offline starter gratification!
+        if (_llamaHost.IsRunning || _aiSettings.Provider == AiProviderKind.LocalServer
+            || (_aiSettings.Provider == AiProviderKind.CloudApi && !string.IsNullOrWhiteSpace(_aiSettings.CloudApiKey)))
+        {
+            await SendAgentChatAsync(starterPrompt, ct);
+            return;
+        }
+
+        ChatMessages.Add(new ChatMessageViewModel { Role = "You", Body = starterPrompt, IsUser = true });
+        if (!ActiveTab.Writable)
+        {
+            await ForkActiveDriveAsync(DeriveStarterName(starterPrompt), "", ct);
+            if (ActiveTab is null || !ActiveTab.Writable) return;
+        }
+        await MutateWithPromptInternalAsync(starterPrompt, ct);
+    }
+
+    private static string DeriveStarterName(string prompt)
+    {
+        var low = prompt.ToLowerInvariant();
+        if (low.Contains("chat")) return "encrypted_chat";
+        if (low.Contains("note") || low.Contains("vault")) return "private_notes";
+        if (low.Contains("board") || low.Contains("feed")) return "anon_board";
+        var stop = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "build", "make", "create", "write", "design", "me", "a", "an", "the", "dark", "light",
+            "theme", "mode", "app", "ui", "with", "and", "for", "of", "to", "in", "on", "my", "private", "offline",
+        };
+        var words = Regex.Matches(low, "[a-z0-9]+")
+            .Select(m => m.Value)
+            .Where(w => w.Length >= 2 && !stop.Contains(w))
+            .Take(2)
+            .ToList();
+        return words.Count > 0 ? string.Join("_", words) : "my_alien_app";
+    }
+
     public async Task SendAgentChatAsync(string? overridePrompt = null, CancellationToken ct = default)
     {
         var prompt = (overridePrompt ?? VibePromptText ?? string.Empty).Trim();
@@ -652,8 +1164,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
             IsUser = true,
         });
 
-        // Handle "explain" locally with rich inspection of the active .b32.i2p drive
-        if (prompt.Contains("explain", StringComparison.OrdinalIgnoreCase))
+        // Fast local inspection when user clicks EXPLAIN APP (never modifies the page)
+        if (string.Equals(prompt, "Explain this app", StringComparison.OrdinalIgnoreCase))
         {
             var t = ActiveTab;
             ChatMessages.Add(new ChatMessageViewModel
@@ -665,14 +1177,139 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
             return;
         }
 
-        // Auto-fork read-only drives so chatting works with zero friction!
-        if (!ActiveTab.Writable)
+        // Check if we have a real LLM ready (Built-in GGUF on disk, Local Server, or Cloud API Key)
+        if (!IsRealLlmReadyWithoutDownload)
         {
-            await ForkActiveDriveAsync($"{ActiveTab.Name}_mod", "", ct);
-            if (ActiveTab is null || !ActiveTab.Writable) return;
+            ChatMessages.Add(new ChatMessageViewModel
+            {
+                Role = "Alien AI",
+                Body = AlienAiClient.BuildNoModelConfiguredReply(prompt, _aiSettings),
+                Meta = "No AI model active — page left untouched · Click GET 1.5B AI or SWITCH MODEL above",
+            });
+            return;
         }
 
-        await MutateWithPromptInternalAsync(prompt, ct);
+        IsBusy = true;
+        BannerText = string.Empty;
+        try
+        {
+            string? localBaseUrl = null;
+            if (_aiSettings.Provider == AiProviderKind.BuiltInLocal)
+            {
+                var gguf = ModelCatalog.ResolveActiveGgufPath(_aiSettings, _backend.RepoRoot)!;
+                TelemetryText = $"Starting local AI ({Path.GetFileName(gguf)})...";
+                localBaseUrl = await _llamaHost.EnsureStartedAsync(
+                    gguf, _aiSettings.CpuThreads, _aiSettings.ContextSize, _aiClient.ProbeLlamaHealthAsync, ct);
+                RefreshAiUiState();
+            }
+
+            // Attach current app source ONLY when modifying an existing user-cloned app (keeps system prompt KV-cache hot!)
+            var lowPrompt = prompt.ToLowerInvariant();
+            var wantsModify = ActiveTab.Writable
+                && (lowPrompt.Contains("change") || lowPrompt.Contains("edit") || lowPrompt.Contains("modify")
+                    || lowPrompt.Contains("update") || lowPrompt.Contains("add ") || lowPrompt.Contains("fix")
+                    || lowPrompt.Contains("tweak") || lowPrompt.Contains("this app") || lowPrompt.Contains("current"));
+            var userTurnContent = wantsModify && !string.IsNullOrWhiteSpace(ActiveTab.AppAln)
+                ? $"{prompt}\n\nCurrent `{ActiveTab.Name}` source:\n```alien\n{(ActiveTab.AppAln.Length > 2400 ? ActiveTab.AppAln[..2400] : ActiveTab.AppAln)}\n```"
+                : prompt;
+
+            _llmHistory.Add(new AiChatTurn("user", userTurnContent));
+            while (_llmHistory.Count > 10) _llmHistory.RemoveAt(0);
+
+            var sysPrompt = AlienAiClient.BuildSystemPrompt(_cheatsheetCache);
+            TelemetryText = "Alien AI thinking...";
+            var reply = await _aiClient.ChatAsync(_aiSettings, localBaseUrl, _llmHistory, sysPrompt, ct);
+
+            if (string.IsNullOrWhiteSpace(reply.AlienCode))
+            {
+                // Pure conversational reply — NEVER overwrite or touch the open page!
+                _llmHistory.Add(new AiChatTurn("assistant", reply.ChatMessage));
+                ChatMessages.Add(new ChatMessageViewModel
+                {
+                    Role = "Alien AI",
+                    Body = reply.ChatMessage,
+                    Meta = reply.ProviderLabel,
+                });
+                RefreshTelemetry();
+                return;
+            }
+
+            // Real code generated -> auto-clone read-only pages, then compile with up to 3 self-fix attempts!
+            if (!ActiveTab.Writable)
+            {
+                await ForkActiveDriveAsync(DeriveStarterName(prompt), "", ct);
+                if (ActiveTab is null || !ActiveTab.Writable) return;
+            }
+
+            var currentCode = reply.AlienCode!;
+            var currentProse = reply.ChatMessage;
+            TabSnapshotPayload? lastSnap = null;
+
+            for (int attempt = 1; attempt <= 3; attempt++)
+            {
+                TelemetryText = attempt == 1
+                    ? "Compiling generated Alien app to WebAssembly..."
+                    : $"Auto-fixing compiler error (attempt {attempt}/3)...";
+
+                _ignoreDiskUntilUtc = DateTime.UtcNow.AddMilliseconds(600);
+                lastSnap = await _backend.HotReloadAsync(ActiveTab.DriveAddr, currentCode, "ai-build", ct);
+                _ignoreDiskUntilUtc = DateTime.UtcNow.AddMilliseconds(600);
+
+                if (lastSnap.Ok)
+                {
+                    UpsertAndActivateTab(lastSnap);
+                    RecordSeenAlnMtime(lastSnap.DriveAddr);
+                    _llmHistory.Add(new AiChatTurn("assistant", $"{currentProse}\n```alien\n{currentCode}\n```"));
+                    TelemetryText = $"Built `{lastSnap.Name}` ({Math.Max(1, lastSnap.WasmBytes / 1024)} KB) in {lastSnap.CompileMs} ms · rev {lastSnap.Gen}";
+                    ChatMessages.Add(new ChatMessageViewModel
+                    {
+                        Role = "Alien AI",
+                        Body = currentProse,
+                        Meta = $"{reply.ProviderLabel} · {Math.Max(1, lastSnap.WasmBytes / 1024)} KB compiled in {lastSnap.CompileMs} ms{(attempt > 1 ? $" · auto-fixed on try {attempt}" : "")}",
+                    });
+                    return;
+                }
+
+                if (attempt == 3) break;
+
+                // Feed exact compiler diagnostic back to the LLM for automatic repair!
+                var repairTurns = new List<AiChatTurn>(_llmHistory)
+                {
+                    new("assistant", $"```alien\n{currentCode}\n```"),
+                    new("user",
+                        $"The Alien compiler rejected that code at stage `{lastSnap.Stage}`:\n{lastSnap.Diagnostics}\n\n" +
+                        "Fix ONLY the compiler error and output the complete corrected ```alien code block."),
+                };
+                var repaired = await _aiClient.ChatAsync(_aiSettings, localBaseUrl, repairTurns, sysPrompt, ct);
+                if (string.IsNullOrWhiteSpace(repaired.AlienCode)) break;
+                currentCode = repaired.AlienCode!;
+                if (!string.IsNullOrWhiteSpace(repaired.ChatMessage)) currentProse = repaired.ChatMessage;
+            }
+
+            BannerText = $"Compiler ({lastSnap?.Stage}): {lastSnap?.Diagnostics}";
+            ChatMessages.Add(new ChatMessageViewModel
+            {
+                Role = "Alien AI",
+                Body = $"I generated code for that, but the Alien compiler caught an error after 3 tries ({lastSnap?.Stage}): {lastSnap?.Diagnostics}",
+                Meta = $"{reply.ProviderLabel} · Check CODE (.ALN) or try phrasing it simpler",
+                IsError = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            ChatMessages.Add(new ChatMessageViewModel
+            {
+                Role = "Alien AI",
+                Body = $"AI request failed: {ex.Message}",
+                Meta = "Click SWITCH MODEL to check your local engine, Ollama URL, or API key",
+                IsError = true,
+            });
+        }
+        finally
+        {
+            IsBusy = false;
+            RefreshAiUiState();
+        }
     }
 
     public async Task PromptMutateAsync(CancellationToken ct = default)
@@ -696,7 +1333,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
                 BannerText = $"Compiler ({snap.Stage}): {snap.Diagnostics}";
                 ChatMessages.Add(new ChatMessageViewModel
                 {
-                    Role = "Alien Agent",
+                    Role = "Alien AI",
                     Body = $"Build failed at `{snap.Stage}`: {snap.Diagnostics}",
                     Meta = $"compile={snap.CompileMs} ms",
                     IsError = true,
@@ -704,20 +1341,21 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
                 return;
             }
             UpsertAndActivateTab(snap);
+            RecordSeenAlnMtime(snap.DriveAddr);
             TelemetryText = $"Built `{snap.Name}` ({Math.Max(1, snap.WasmBytes / 1024)} KB) in {snap.CompileMs} ms · rev {snap.Gen} · Sandbox locked";
             ChatMessages.Add(new ChatMessageViewModel
             {
                 Role = "Alien AI",
-                Body = $"Done! Built and live-reloaded `{snap.Name}` on the left. Try typing in the app or clicking its buttons — or open CODE (.ALN) to customize it further.",
-                Meta = $"Template: {snap.Template} · {Math.Max(1, snap.WasmBytes / 1024)} KB app compiled in {snap.CompileMs} ms · Sandbox locked",
+                Body = $"Built offline starter `{snap.Name}` on the left! Click GET 1.5B AI or SWITCH MODEL above whenever you want full freeform AI chat & custom apps.",
+                Meta = $"Offline Starter ({snap.Template}) · {Math.Max(1, snap.WasmBytes / 1024)} KB compiled in {snap.CompileMs} ms",
             });
         }
         catch (Exception ex)
         {
-            ShowError("Agent Build Failed", ex.Message);
+            ShowError("Starter Build Failed", ex.Message);
             ChatMessages.Add(new ChatMessageViewModel
             {
-                Role = "Alien Agent",
+                Role = "Alien AI",
                 Body = ex.Message,
                 IsError = true,
             });
@@ -751,6 +1389,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
                 return;
             }
             UpsertAndActivateTab(snap);
+            RecordSeenAlnMtime(snap.DriveAddr);
             TelemetryText = $"Rebuilt `{snap.Name}` ({Math.Max(1, snap.WasmBytes / 1024)} KB) in {snap.CompileMs} ms · rev {snap.Gen}";
             ChatMessages.Add(new ChatMessageViewModel
             {
@@ -1069,6 +1708,10 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
         }
         _drivesWatcher?.Dispose();
         _drivesWatcher = null;
+        _downloadCts?.Cancel();
+        _downloadCts?.Dispose();
+        _llamaHost.Dispose();
+        _aiClient.Dispose();
         _activePixelBitmap?.Dispose();
         _backend.Dispose();
     }

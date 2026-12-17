@@ -30,7 +30,7 @@ public sealed class HeadlessE2ETests
 
         try
         {
-            // 1. Boot & open default forkable Welcome landing page (.b32.i2p)
+            // 1. Boot & open default forkable Welcome landing page (.b32.i2p — read-only!)
             await vm.InitializeAsync();
             Dispatcher.UIThread.RunJobs();
 
@@ -38,13 +38,24 @@ public sealed class HeadlessE2ETests
             var seedAddr = vm.ActiveTab!.DriveAddr;
             Assert.EndsWith(".b32.i2p", seedAddr);
             Assert.Equal(60, seedAddr.Length);
+            Assert.False(vm.ActiveTab.Writable); // Welcome page MUST be read-only!
             Assert.Contains("Welcome to Alien Browser", vm.ActiveTab.Aml);
             Assert.Contains("I2P:", vm.I2pStatusText);
             Assert.Contains("127.0.0.1:7656", vm.I2pStatusTooltip);
             Assert.True(vm.IsAgentTabActive);
             Assert.Single(vm.ChatMessages);
 
-            // Capture screenshot #1: First-launch Welcome Landing Page + Cursor-style Agent Chat!
+            // Typing casual chat ("yo") with no model loaded MUST reply conversationally & NEVER overwrite Welcome!
+            if (!vm.IsRealLlmReadyWithoutDownload)
+            {
+                await vm.SendAgentChatAsync("yo");
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(seedAddr, vm.ActiveTab.DriveAddr);
+                Assert.Contains("Welcome to Alien Browser", vm.ActiveTab.Aml);
+                Assert.Equal(3, vm.ChatMessages.Count);
+            }
+
+            // Capture screenshot #1: First-launch Welcome Landing Page + Model Picker Ready!
             win.UpdateLayout();
             Dispatcher.UIThread.RunJobs();
             using (var welcomeFrame = win.CaptureRenderedFrame())
@@ -80,9 +91,9 @@ public sealed class HeadlessE2ETests
             Assert.True(vm.ActiveTab.Writable);
             Assert.True(vm.Tabs.Count >= 2);
 
-            // 5. Cursor-style Agent Chat: Explain + Dark I2P Chat mutation -> real wasm32 compile -> live repaint!
+            // 5. Offline Quick Starter: Explain + Dark I2P Chat starter -> real wasm32 compile -> live repaint!
             await vm.SendAgentChatAsync("Explain this app");
-            await vm.SendAgentChatAsync("Build a dark theme encrypted i2p chat");
+            await vm.RunQuickStarterAsync("Build a dark theme encrypted i2p chat");
             Dispatcher.UIThread.RunJobs();
 
             Assert.False(vm.HasBanner, $"Unexpected error banner: {vm.BannerText}");
@@ -126,8 +137,29 @@ public sealed class HeadlessE2ETests
             Assert.Equal("RAW PIXELS", vm.RenderModeButtonLabel);
             Assert.Single(viewport.GetVisualDescendants().OfType<Image>());
 
-            // 7. Switch to Source (.aln) tab & verify broken .aln catches compiler error cleanly
+            // 7. Verify 4-Mode Tactical Model Picker opens & switches cleanly (Built-In / Ollama / Cloud API / MCP)
             vm.UsePixelMode = false;
+            vm.SidebarTabIndex = 0;
+            vm.IsModelPickerOpen = true;
+            vm.SelectAiProvider(AlienBeaker.Desktop.AI.AiProviderKind.BuiltInLocal);
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            using (var pickerFrame = win.CaptureRenderedFrame())
+            {
+                Assert.NotNull(pickerFrame);
+                var pickerPath = Path.Combine(root, "build", "desktop_model_picker.png");
+                pickerFrame!.Save(pickerPath);
+                Assert.True(new FileInfo(pickerPath).Length > 5_000);
+            }
+            vm.SelectAiProvider(AlienBeaker.Desktop.AI.AiProviderKind.LocalServer);
+            Assert.True(vm.IsProviderLocalServer);
+            vm.SelectAiProvider(AlienBeaker.Desktop.AI.AiProviderKind.CloudApi);
+            Assert.True(vm.IsProviderCloudApi);
+            vm.SelectAiProvider(AlienBeaker.Desktop.AI.AiProviderKind.BuiltInLocal);
+            vm.IsModelPickerOpen = false;
+
+            // 8. Switch to Source (.aln) tab & verify broken .aln catches compiler error cleanly
             vm.SidebarTabIndex = 1;
             Assert.True(vm.IsSourceTabActive);
             vm.SourceAlnText = "(def broken () -> i64 undefined_xyz)";
@@ -136,7 +168,7 @@ public sealed class HeadlessE2ETests
             Assert.True(vm.HasBanner);
             Assert.Contains("undefined_xyz", vm.BannerText);
 
-            // 8. Switch to MCP Setup tab
+            // 9. Switch to MCP Setup tab
             vm.SidebarTabIndex = 2;
             Assert.True(vm.IsMcpTabActive);
             Assert.Contains("alien-browser-mcp", vm.McpConfigSnippet);
@@ -348,6 +380,62 @@ public sealed class HeadlessE2ETests
             await vm.CloseTabByIdAsync(tab1Id);
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(beforeClose - 1, vm.Tabs.Count);
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task RealBuiltInLlamaServer_ConversesNormallyOnYo_AndBuildsCustomBlackjackAppLive()
+    {
+        var root = SecurityInvariantTests.FindRepoRoot();
+        var gguf = Path.Combine(root, "build", "models", "alien-coder-1.5b-q4_k_m.gguf");
+        if (!File.Exists(gguf))
+            return; // Optional local-weights E2E test; runs whenever trained 1.5B GGUF is present
+
+        await using var backend = new AlienBackendClient(root);
+        using var vm = new MainWindowViewModel(backend);
+        vm.SelectBuiltInModel("alien-coder-1.5b");
+        var win = new MainWindow(vm);
+        win.Show();
+
+        try
+        {
+            await vm.InitializeAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            var seedAddr = vm.ActiveTab!.DriveAddr;
+            Assert.False(vm.ActiveTab.Writable);
+            Assert.Contains("Welcome to Alien Browser", vm.ActiveTab.Aml);
+
+            // 1. Casual chat ("yo") through REAL trained 1.5B GGUF -> conversational reply, Welcome NEVER touched!
+            await vm.SendAgentChatAsync("yo");
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(seedAddr, vm.ActiveTab.DriveAddr);
+            Assert.Single(vm.Tabs);
+            Assert.Contains("Welcome to Alien Browser", vm.ActiveTab.Aml);
+            Assert.True(vm.IsLocalEngineRunning);
+            Assert.False(vm.ChatMessages.Last().IsError, vm.ChatMessages.Last().Body);
+
+            // 2. Real custom app build -> auto-clones Welcome -> compiles real zero-import .wasm -> renders live!
+            await vm.SendAgentChatAsync("Build a dark blackjack game table app with hit and stand buttons");
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(vm.HasBanner, $"Unexpected compiler banner: {vm.BannerText}");
+            Assert.False(vm.ChatMessages.Last().IsError, vm.ChatMessages.Last().Body);
+            Assert.Equal(2, vm.Tabs.Count); // Welcome kept intact in Tab 1; new Blackjack app in Tab 2!
+            Assert.NotEqual(seedAddr, vm.ActiveTab.DriveAddr);
+            Assert.True(vm.ActiveTab.Writable);
+            Assert.True(vm.ActiveTab.WasmBytes > 15_000);
+            Assert.Contains("Blackjack", vm.ActiveTab.Aml, StringComparison.OrdinalIgnoreCase);
+
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            using var frame = win.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+            frame!.Save(Path.Combine(root, "build", "desktop_real_ai_blackjack.png"));
         }
         finally
         {

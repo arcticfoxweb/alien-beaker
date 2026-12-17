@@ -36,7 +36,7 @@
          (br0 (app/browser-new 800 500 101))
          (seed-addr (ds/b32-i2p-from-pubkey "alien-browser-welcome-landing-v0.2"))
          (b0 (ds/drive-make-bundle "welcome" "0.2.0" seed-addr "" "" 1 (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0))
-         (br1 (unw (app/browser-put-drive br0 b0 "alien-browser-welcome-landing-v0.2")))
+         (br1 (unw (app/browser-put-drive br0 b0 "")))
          (mst0 (mcp/mcp-state-new br1 alien-bin lib-dir
                                   "build/desktop_work" "build/drives" cheat))
          (dst0 (unw (db/desktop-state-new mst0 7656))))

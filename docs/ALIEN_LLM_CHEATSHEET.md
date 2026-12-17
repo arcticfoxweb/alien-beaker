@@ -25,5 +25,6 @@ The browser invokes your exported `render_aml` inside a fuel-metered Wasm sandbo
 - Strings: `(cat a b ...)`, `(len s)`, `(sub s start end)`, `(str n)`, `(equal a b)`.
 - Bindings: `(let ((a 1)) ...)` or sequential `(let* ((a 1) (b (fx+ a 1))) ...)`.
 - Control flow: `(if cond then else)`, `(cond (c1 e1) (c2 e2) (t fallback))`, tail-recursive helpers (no mutable loops needed).
-- AML markup: `(aml 1 (head (title "...") (caps none) (theme (style name (bg #hex) (fg #hex) (pad 12px)))) (view (page :style name (h1 "...") (p "...") (btn "..."))))`.
-- Security: NEVER emit `(extern-c ...)` or host imports; zero ambient imports are enforced fail-closed before execution.
+- AML markup: `(aml 1 (head (title "...") (caps none) (theme (style p (bg #090c10) (fg #d8e0e7) (pad 20px)) (style card (bg #10151c) (fg #d8e0e7) (pad 12px)) (style status (bg #0c1712) (fg #cde8d6) (pad 12px)))) (view (page :style p (h1 "...") (box :style card (h2 "...") (p "...")) (box :style status (h3 "LIVE STATUS") (p "...")) (input :placeholder "...") (hstack (btn "...") (btn "...")))))`.
+- Allowed AML view tags ONLY: `page`, `box`, `vstack`, `hstack`, `h1`, `h2`, `h3`, `p`, `btn`, `input`. Clicking `(btn "Foo")` sends `"btn:Foo"` to `render_aml`; pressing Enter in `(input ...)` sends the typed string.
+- Security: NEVER emit `(extern-c ...)`, HTML, JS, CSS, or host imports; zero ambient imports are enforced fail-closed before execution.

@@ -1,3 +1,4 @@
+using AlienBeaker.Desktop.AI;
 using AlienBeaker.Desktop.ViewModels;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -105,9 +106,47 @@ public partial class MainWindow : Window
     private async void OnQuickPromptClick(object? sender, RoutedEventArgs e)
     {
         if (Vm is null || sender is not Button { Tag: string prompt }) return;
-        await Vm.SendAgentChatAsync(prompt);
+        await Vm.RunQuickStarterAsync(prompt);
         ChatScrollViewer?.ScrollToEnd();
     }
+
+    private void OnToggleModelPickerClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.IsModelPickerOpen = !Vm.IsModelPickerOpen;
+    }
+
+    private async void OnQuickDownloadAiClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is null) return;
+        await Vm.DownloadOrStartBuiltInModelAsync();
+        ChatScrollViewer?.ScrollToEnd();
+    }
+
+    private void OnCancelDownloadClick(object? sender, RoutedEventArgs e) => Vm?.CancelModelDownload();
+    private void OnStopLocalEngineClick(object? sender, RoutedEventArgs e) => Vm?.StopBuiltInEngine();
+
+    private void OnSelectBuiltInMode(object? sender, RoutedEventArgs e) => Vm?.SelectAiProvider(AiProviderKind.BuiltInLocal);
+    private void OnSelectLocalServerMode(object? sender, RoutedEventArgs e) => Vm?.SelectAiProvider(AiProviderKind.LocalServer);
+    private void OnSelectCloudApiMode(object? sender, RoutedEventArgs e) => Vm?.SelectAiProvider(AiProviderKind.CloudApi);
+    private void OnSelectMcpMode(object? sender, RoutedEventArgs e) => Vm?.SelectAiProvider(AiProviderKind.ExternalMcp);
+
+    private void OnPickModel15B(object? sender, RoutedEventArgs e) => Vm?.SelectBuiltInModel("alien-coder-1.5b");
+    private void OnPickModelCustom(object? sender, RoutedEventArgs e) => Vm?.SelectBuiltInModel("custom");
+
+    private void OnPresetOllama(object? sender, RoutedEventArgs e) => Vm?.ApplyLocalServerPreset("http://127.0.0.1:11434", "qwen2.5-coder:7b");
+    private void OnPresetLmStudio(object? sender, RoutedEventArgs e) => Vm?.ApplyLocalServerPreset("http://127.0.0.1:1234", "local-model");
+    private void OnPresetLlamaCpp(object? sender, RoutedEventArgs e) => Vm?.ApplyLocalServerPreset("http://127.0.0.1:8080", "local-model");
+    private async void OnScanLocalModelsClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) await Vm.ScanLocalServerModelsAsync();
+    }
+    private void OnSaveLocalServerClick(object? sender, RoutedEventArgs e) => Vm?.SaveLocalServerConfig();
+
+    private void OnPresetOpenRouter(object? sender, RoutedEventArgs e) => Vm?.SelectCloudPreset(CloudApiPreset.OpenRouter);
+    private void OnPresetOpenAi(object? sender, RoutedEventArgs e) => Vm?.SelectCloudPreset(CloudApiPreset.OpenAI);
+    private void OnPresetAnthropic(object? sender, RoutedEventArgs e) => Vm?.SelectCloudPreset(CloudApiPreset.Anthropic);
+    private void OnPresetGemini(object? sender, RoutedEventArgs e) => Vm?.SelectCloudPreset(CloudApiPreset.Gemini);
+    private void OnSaveCloudApiClick(object? sender, RoutedEventArgs e) => Vm?.SaveCloudApiConfig();
 
     private async void OnAgentPromptKeyDown(object? sender, KeyEventArgs e)
     {

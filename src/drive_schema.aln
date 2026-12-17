@@ -1,0 +1,307 @@
+;;; src/drive_schema.aln -- Alien-Beaker Content-Addressed P2P App Drive Schema & Wire Codec
+;;; 100% pure (--caps none --strict-types), zero !io/!fs, Wasm32-clean.
+;;; Canonical Beaker-style drive bundle:
+;;;   - Addressed by canonical 52-char I2P `.b32.i2p` destination (`base32(sha256(dest_bytes)).lower() + ".b32.i2p"`)
+;;;   - Content-addressed via SHA-256 per artifact (`app.aln`, `app.wasm`, `ui.aml`) + deterministic `content-root`
+;;;   - Binary-safe length-prefixed wire format (`ABDRV1`) for SAMv3 I2P streaming & AOSOPFS1 A/B persistence
+
+(module drive_schema
+  (export DRIVE-SCHEMA-VER DRIVE-WIRE-MAGIC
+          DriveManifest make-drivemanifest drivemanifest-p
+          drivemanifest-schema drivemanifest-name drivemanifest-version
+          drivemanifest-drive-addr drivemanifest-parent-addr drivemanifest-parent-root
+          drivemanifest-aln-hash drivemanifest-wasm-hash drivemanifest-aml-hash
+          drivemanifest-content-root drivemanifest-gen drivemanifest-caps-mask
+          DriveBundle make-drivebundle drivebundle-p
+          drivebundle-manifest drivebundle-app-aln drivebundle-app-wasm drivebundle-ui-aml
+          sha256-hex b32-i2p-from-pubkey drive-compute-root
+          drive-make-bundle drive-verify-bundle drive-manifest-json
+          drive-pack-wire drive-unpack-wire)
+
+  (import result :as res)
+  (import common_util :as _cu)
+
+  (def DRIVE-SCHEMA-VER () -> str "alien-beaker-drive/v0.1")
+  (def DRIVE-WIRE-MAGIC () -> str "ABDRV1")
+
+  (struct DriveManifest
+    (schema str)
+    (name str)
+    (version str)
+    (drive-addr str)
+    (parent-addr str)
+    (parent-root str)
+    (aln-hash str)
+    (wasm-hash str)
+    (aml-hash str)
+    (content-root str)
+    (gen i64)
+    (caps-mask i64))
+
+  (struct DriveBundle
+    (manifest DriveManifest)
+    (app-aln str)
+    (app-wasm str)
+    (ui-aml str))
+
+  ;; --- SHA-256 hex & raw32 normalization ---
+
+  (def- hex-nib ((v i64)) -> i64
+    (if (fx< v 10) (fx+ 48 v) (fx+ 87 v)))
+
+  (def- hex-val ((b i64)) -> i64
+    (cond
+      ((and (fx>= b 48) (fx<= b 57)) (fx- b 48))
+      ((and (fx>= b 65) (fx<= b 70)) (fx- b 55))
+      ((and (fx>= b 97) (fx<= b 102)) (fx- b 87))
+      (t 0)))
+
+  (def- raw-to-hex-go ((raw str) (i i64) (n i64) (sb !strbuf)) -> str
+    (if (fx>= i n)
+      (strbuf-to-str sb)
+      (let* ((b (byte raw i))
+             ((s1 !strbuf) (strbuf-push-byte! sb (hex-nib (fxshr b 4))))
+             ((s2 !strbuf) (strbuf-push-byte! s1 (hex-nib (fxand b 15)))))
+        (raw-to-hex-go raw (fx+ i 1) n s2))))
+
+  (def- hex64-to-raw32-go ((hx str) (i i64) (sb !strbuf)) -> str
+    (if (fx>= i 64)
+      (strbuf-to-str sb)
+      (let ((hi (hex-val (byte hx i)))
+            (lo (hex-val (byte hx (fx+ i 1)))))
+        (hex64-to-raw32-go hx (fx+ i 2) (strbuf-push-byte! sb (fxor (fxshl hi 4) lo))))))
+
+  (def- ascii-lower-go ((s str) (i i64) (n i64) (sb !strbuf)) -> str
+    (if (fx>= i n)
+      (strbuf-to-str sb)
+      (let* ((b (byte s i))
+             (c (if (and (fx>= b 65) (fx<= b 90)) (fx+ b 32) b)))
+        (ascii-lower-go s (fx+ i 1) n (strbuf-push-byte! sb c)))))
+
+  ;; Canonical 64-char lowercase hexadecimal SHA-256 digest of arbitrary byte string.
+  (def sha256-hex ((data str)) -> str
+    (let ((dg (sha256 data)))
+      (cond
+        ((fx= (len dg) 64) (ascii-lower-go dg 0 64 (strbuf-new 64)))
+        ((fx= (len dg) 32) (raw-to-hex-go dg 0 32 (strbuf-new 64)))
+        (t (raw-to-hex-go dg 0 (len dg) (strbuf-new (fx* (len dg) 2)))))))
+
+  ;; Canonical 32-byte raw SHA-256 digest.
+  (def- sha256-raw32 ((data str)) -> str
+    (let ((dg (sha256 data)))
+      (if (fx= (len dg) 32)
+        dg
+        (hex64-to-raw32-go (sha256-hex data) 0 (strbuf-new 32)))))
+
+  ;; Lowercase RFC 4648 Base32 alphabet byte for 5-bit value v in 0..31.
+  (def- b32-char ((v i64)) -> i64
+    (if (fx< v 26) (fx+ 97 v) (fx+ 24 v)))
+
+  ;; Encode 32 raw bytes (256 bits) -> 52 lowercase Base32 chars (exact I2P `.b32.i2p` encoding).
+  (def- b32-enc-go ((raw str) (bit-i i64) (sb !strbuf)) -> str
+    (if (fx>= bit-i 260)
+      (strbuf-to-str sb)
+      (let* ((byte-i (fxshr bit-i 3))
+             (bit-off (fxand bit-i 7))
+             (b0 (if (fx< byte-i 32) (byte raw byte-i) 0))
+             (b1 (if (fx< (fx+ byte-i 1) 32) (byte raw (fx+ byte-i 1)) 0))
+             (w16 (fxor (fxshl b0 8) b1))
+             (idx (fxand (fxshr w16 (fx- 11 bit-off)) 31)))
+        (b32-enc-go raw (fx+ bit-i 5) (strbuf-push-byte! sb (b32-char idx))))))
+
+  ;; Derive canonical I2P `.b32.i2p` address from raw I2P destination/pubkey bytes.
+  (def b32-i2p-from-pubkey ((dest-bytes str)) -> str
+    (let ((r32 (sha256-raw32 dest-bytes)))
+      (cat (b32-enc-go r32 0 (strbuf-new 52)) ".b32.i2p")))
+
+  ;; Deterministic SHA-256 content root over drive identity, provenance, and artifact hashes.
+  (def drive-compute-root ((name str) (version str) (drive-addr str)
+                           (parent-addr str) (parent-root str)
+                           (aln-hash str) (wasm-hash str) (aml-hash str)
+                           (gen i64) (caps-mask i64)) -> str
+    (sha256-hex
+      (cat (DRIVE-SCHEMA-VER) "\n" name "\n" version "\n" drive-addr "\n"
+           parent-addr "\n" parent-root "\n"
+           aln-hash "\n" wasm-hash "\n" aml-hash "\n"
+           (str gen) "\n" (str caps-mask))))
+
+  ;; Build a verified DriveBundle with fresh SHA-256 hashes and content-root.
+  (def drive-make-bundle ((name str) (version str) (drive-addr str)
+                          (parent-addr str) (parent-root str)
+                          (gen i64) (caps-mask i64)
+                          (app-aln str) (app-wasm str) (ui-aml str)) -> DriveBundle
+    (let* ((h-aln (sha256-hex app-aln))
+           (h-wasm (sha256-hex app-wasm))
+           (h-aml (sha256-hex ui-aml))
+           (root (drive-compute-root name version drive-addr parent-addr parent-root
+                                     h-aln h-wasm h-aml gen caps-mask))
+           (m (make-drivemanifest (DRIVE-SCHEMA-VER) name version drive-addr
+                                  parent-addr parent-root h-aln h-wasm h-aml
+                                  root gen caps-mask)))
+      (make-drivebundle m app-aln app-wasm ui-aml)))
+
+  ;; Fail-closed cryptographic verification of every artifact hash and the manifest content-root.
+  (def drive-verify-bundle ((b DriveBundle)) -> (res/Result bool str)
+    (let* ((m (drivebundle-manifest b))
+           (got-aln (sha256-hex (drivebundle-app-aln b)))
+           (got-wasm (sha256-hex (drivebundle-app-wasm b)))
+           (got-aml (sha256-hex (drivebundle-ui-aml b)))
+           (got-root (drive-compute-root
+                       (drivemanifest-name m) (drivemanifest-version m)
+                       (drivemanifest-drive-addr m) (drivemanifest-parent-addr m)
+                       (drivemanifest-parent-root m)
+                       got-aln got-wasm got-aml
+                       (drivemanifest-gen m) (drivemanifest-caps-mask m))))
+      (cond
+        ((not (equal (drivemanifest-schema m) (DRIVE-SCHEMA-VER)))
+         (res/Err "ERR_DRIVE_SCHEMA: unsupported drive schema version"))
+        ((fx< (drivemanifest-gen m) 1)
+         (res/Err "ERR_DRIVE_GEN: generation must be >= 1"))
+        ((not (equal got-aln (drivemanifest-aln-hash m)))
+         (res/Err "ERR_DRIVE_HASH: app.aln SHA-256 mismatch"))
+        ((not (equal got-wasm (drivemanifest-wasm-hash m)))
+         (res/Err "ERR_DRIVE_HASH: app.wasm SHA-256 mismatch"))
+        ((not (equal got-aml (drivemanifest-aml-hash m)))
+         (res/Err "ERR_DRIVE_HASH: ui.aml SHA-256 mismatch"))
+        ((not (equal got-root (drivemanifest-content-root m)))
+         (res/Err "ERR_DRIVE_HASH: manifest content_root SHA-256 mismatch"))
+        (t (res/Ok t)))))
+
+  ;; JSON string escaper for manifest.json emission.
+  (def- json-esc-go ((s str) (i i64) (n i64) (sb !strbuf)) -> str
+    (if (fx>= i n)
+      (strbuf-to-str sb)
+      (let ((b (byte s i)))
+        (cond
+          ((fx= b 34) (json-esc-go s (fx+ i 1) n (strbuf-push-str! sb "\\\"")))
+          ((fx= b 92) (json-esc-go s (fx+ i 1) n (strbuf-push-str! sb "\\\\")))
+          ((fx< b 32) (json-esc-go s (fx+ i 1) n (strbuf-push-byte! sb 32)))
+          (t (json-esc-go s (fx+ i 1) n (strbuf-push-byte! sb b)))))))
+
+  (def- jq ((s str)) -> str (cat "\"" (json-esc-go s 0 (len s) (strbuf-new (len s))) "\""))
+
+  ;; Render DriveManifest as compact RFC 8259 JSON for disk inspection & MCP inspect_drive.
+  (def drive-manifest-json ((m DriveManifest)) -> str
+    (cat "{"
+         "\"schema\":" (jq (drivemanifest-schema m)) ","
+         "\"name\":" (jq (drivemanifest-name m)) ","
+         "\"version\":" (jq (drivemanifest-version m)) ","
+         "\"drive_addr\":" (jq (drivemanifest-drive-addr m)) ","
+         "\"parent_addr\":" (jq (drivemanifest-parent-addr m)) ","
+         "\"parent_root\":" (jq (drivemanifest-parent-root m)) ","
+         "\"aln_hash\":" (jq (drivemanifest-aln-hash m)) ","
+         "\"wasm_hash\":" (jq (drivemanifest-wasm-hash m)) ","
+         "\"aml_hash\":" (jq (drivemanifest-aml-hash m)) ","
+         "\"content_root\":" (jq (drivemanifest-content-root m)) ","
+         "\"gen\":" (str (drivemanifest-gen m)) ","
+         "\"caps_mask\":" (str (drivemanifest-caps-mask m))
+         "}"))
+
+  ;; --- Binary-safe length-prefixed wire codec (`ABDRV1`) ---
+
+  (def- push-u32le! ((sb !strbuf) (v i64)) -> !strbuf
+    (let* (((s1 !strbuf) (strbuf-push-byte! sb (fxand v 255)))
+           ((s2 !strbuf) (strbuf-push-byte! s1 (fxand (fxshr v 8) 255)))
+           ((s3 !strbuf) (strbuf-push-byte! s2 (fxand (fxshr v 16) 255))))
+      (strbuf-push-byte! s3 (fxand (fxshr v 24) 255))))
+
+  (def- push-lstr! ((sb !strbuf) (s str)) -> !strbuf
+    (let (((s1 !strbuf) (push-u32le! sb (len s))))
+      (strbuf-push-str! s1 s)))
+
+  ;; Pack DriveBundle into binary-safe `ABDRV1` frame (safe for raw .wasm bytes over I2P & AOSOPFS1).
+  (def drive-pack-wire ((b DriveBundle)) -> str
+    (let* ((m (drivebundle-manifest b))
+           (est (fx+ 512 (fx+ (len (drivebundle-app-aln b))
+                              (fx+ (len (drivebundle-app-wasm b))
+                                   (len (drivebundle-ui-aml b))))))
+           ((s0 !strbuf) (strbuf-new est))
+           ((s1 !strbuf) (strbuf-push-str! s0 (DRIVE-WIRE-MAGIC)))
+           ((s2 !strbuf) (push-u32le! s1 (drivemanifest-gen m)))
+           ((s3 !strbuf) (push-u32le! s2 (drivemanifest-caps-mask m)))
+           ((s4 !strbuf) (push-lstr! s3 (drivemanifest-schema m)))
+           ((s5 !strbuf) (push-lstr! s4 (drivemanifest-name m)))
+           ((s6 !strbuf) (push-lstr! s5 (drivemanifest-version m)))
+           ((s7 !strbuf) (push-lstr! s6 (drivemanifest-drive-addr m)))
+           ((s8 !strbuf) (push-lstr! s7 (drivemanifest-parent-addr m)))
+           ((s9 !strbuf) (push-lstr! s8 (drivemanifest-parent-root m)))
+           ((s10 !strbuf) (push-lstr! s9 (drivemanifest-aln-hash m)))
+           ((s11 !strbuf) (push-lstr! s10 (drivemanifest-wasm-hash m)))
+           ((s12 !strbuf) (push-lstr! s11 (drivemanifest-aml-hash m)))
+           ((s13 !strbuf) (push-lstr! s12 (drivemanifest-content-root m)))
+           ((s14 !strbuf) (push-lstr! s13 (drivebundle-app-aln b)))
+           ((s15 !strbuf) (push-lstr! s14 (drivebundle-app-wasm b)))
+           ((s16 !strbuf) (push-lstr! s15 (drivebundle-ui-aml b))))
+      (strbuf-to-str s16)))
+
+  (struct StrRead (val str) (next i64))
+
+  (def- read-lstr ((raw str) (off i64) (n i64)) -> (res/Result StrRead str)
+    (if (fx> (fx+ off 4) n)
+      (res/Err "ERR_DRIVE_WIRE: truncated length prefix")
+      (let* ((slen (_cu/rd-u32 raw off))
+             (start (fx+ off 4))
+             (end (fx+ start slen)))
+        (if (or (fx< slen 0) (fx> end n))
+          (res/Err "ERR_DRIVE_WIRE: truncated string payload")
+          (res/Ok (make-strread (sub raw start end) end))))))
+
+  ;; Unpack `ABDRV1` binary frame and immediately run fail-closed SHA-256 verification.
+  (def drive-unpack-wire ((raw str)) -> (res/Result DriveBundle str)
+    (let ((n (len raw)))
+      (cond
+        ((fx< n 14) (res/Err "ERR_DRIVE_WIRE: frame too short"))
+        ((not (equal (sub raw 0 6) (DRIVE-WIRE-MAGIC))) (res/Err "ERR_DRIVE_WIRE: bad ABDRV1 magic"))
+        (t
+         (let ((gen (_cu/rd-u32 raw 6))
+               (caps (_cu/rd-u32 raw 10)))
+           (match (read-lstr raw 14 n)
+             ((res/Err e) (res/Err e))
+             ((res/Ok r0)
+              (match (read-lstr raw (strread-next r0) n)
+                ((res/Err e) (res/Err e))
+                ((res/Ok r1)
+                 (match (read-lstr raw (strread-next r1) n)
+                   ((res/Err e) (res/Err e))
+                   ((res/Ok r2)
+                    (match (read-lstr raw (strread-next r2) n)
+                      ((res/Err e) (res/Err e))
+                      ((res/Ok r3)
+                       (match (read-lstr raw (strread-next r3) n)
+                         ((res/Err e) (res/Err e))
+                         ((res/Ok r4)
+                          (match (read-lstr raw (strread-next r4) n)
+                            ((res/Err e) (res/Err e))
+                            ((res/Ok r5)
+                             (match (read-lstr raw (strread-next r5) n)
+                               ((res/Err e) (res/Err e))
+                               ((res/Ok r6)
+                                (match (read-lstr raw (strread-next r6) n)
+                                  ((res/Err e) (res/Err e))
+                                  ((res/Ok r7)
+                                   (match (read-lstr raw (strread-next r7) n)
+                                     ((res/Err e) (res/Err e))
+                                     ((res/Ok r8)
+                                      (match (read-lstr raw (strread-next r8) n)
+                                        ((res/Err e) (res/Err e))
+                                        ((res/Ok r9)
+                                         (match (read-lstr raw (strread-next r9) n)
+                                           ((res/Err e) (res/Err e))
+                                           ((res/Ok r10)
+                                            (match (read-lstr raw (strread-next r10) n)
+                                              ((res/Err e) (res/Err e))
+                                              ((res/Ok r11)
+                                               (match (read-lstr raw (strread-next r11) n)
+                                                 ((res/Err e) (res/Err e))
+                                                 ((res/Ok r12)
+                                                  (if (not (fx= (strread-next r12) n))
+                                                    (res/Err "ERR_DRIVE_WIRE: trailing bytes after bundle")
+                                                    (let* ((m (make-drivemanifest
+                                                                (strread-val r0) (strread-val r1) (strread-val r2)
+                                                                (strread-val r3) (strread-val r4) (strread-val r5)
+                                                                (strread-val r6) (strread-val r7) (strread-val r8)
+                                                                (strread-val r9) gen caps))
+                                                           (b (make-drivebundle m (strread-val r10) (strread-val r11) (strread-val r12))))
+                                                      (match (drive-verify-bundle b)
+                                                        ((res/Err e) (res/Err e))
+                                                        ((res/Ok _) (res/Ok b)))))))))))))))))))))))))))))))))))))

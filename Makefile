@@ -3,7 +3,7 @@ ALIEN_BIN := $(ALIEN_DIR)/build/alien
 ALIEN_RUN := $(ALIEN_DIR)/build/alien-run
 ALIEN_LIB := $(ALIEN_DIR)/lib
 
-.PHONY: bootstrap verify clean
+.PHONY: bootstrap lib-overlay verify test clean
 
 bootstrap:
 	@set -euo pipefail; \
@@ -26,8 +26,18 @@ bootstrap:
 	fi; \
 	nice -n 10 make NO_CACHE=1 COMPILER=build/alien-compiler build/alien build/alien-run
 
+lib-overlay:
+	@mkdir -p build/lib
+	@if [ ! -f build/lib/result.aln ]; then cp -al $(ALIEN_LIB)/. build/lib/; fi
+	@cp -f src/*.aln build/lib/
+
 verify:
 	./scripts/verify_toolchain.sh
+
+test: verify lib-overlay
+	$(ALIEN_RUN) --strict-types --lib-dir build/lib tests/test_drive_store.aln
+	$(ALIEN_BIN) --acr --strict-types --lib-dir build/lib -O1 --file tests/test_i2p_sam.aln --bin build/test_i2p_sam
+	./build/test_i2p_sam --call xa-cli-main
 
 clean:
 	rm -rf build

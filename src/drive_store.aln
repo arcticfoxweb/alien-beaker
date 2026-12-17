@@ -1,0 +1,176 @@
+;;; src/drive_store.aln -- Local Crash-Atomic Beaker App Drive Store backed by AlienFS (`AOSOPFS1`)
+;;; Stores every drive in dual-slot A/B `AOSOPFS1` frames with Castagnoli CRC-32C + Lean-verified quota guards,
+;;; plus optional disk persistence under a root directory for live browser/MCP/I2P sharing.
+
+(module drive_store
+  (export AbSlots make-abslots abslots-slot-a abslots-slot-b
+          DriveStore make-drivestore drivestore-p
+          drivestore-boot-id drivestore-slots drivestore-keys
+          StoreWriteRes make-storewriteres storewriteres-store storewriteres-bundle
+          drive-store-new drive-store-list drive-store-put-bundle
+          drive-store-create drive-store-get drive-store-update drive-store-fork
+          drive-store-corrupt-slot-a
+          drive-store-save-disk drive-store-load-disk)
+
+  (import result :as res)
+  (import browser.storage_alienfs :as afs)
+  (import drive_schema :as ds)
+  (import sh :as sh)
+
+  ;; Dual crash-atomic A/B AOSOPFS1 slot pair per drive address.
+  (struct AbSlots (slot-a str) (slot-b str))
+
+  ;; Local drive store mapping `.b32.i2p` address -> A/B AOSOPFS1 slots and writable key seeds.
+  (struct DriveStore
+    (boot-id i64)
+    (slots (map str AbSlots))
+    (keys (map str str)))
+
+  ;; Paired result returned by state-mutating store operations.
+  (struct StoreWriteRes (store DriveStore) (bundle ds/DriveBundle))
+
+  (def drive-store-new ((boot-id i64)) -> DriveStore
+    (make-drivestore boot-id (map) (map)))
+
+  ;; List all `.b32.i2p` drive addresses currently held in this store.
+  (def drive-store-list ((st DriveStore)) -> (list str)
+    (map-keys (drivestore-slots st)))
+
+  ;; Write verified bundle into alternating A/B AOSOPFS1 slot (odd gen -> slot A, even gen -> slot B).
+  (def drive-store-put-bundle ((st DriveStore) (b ds/DriveBundle) (writable-seed str))
+      -> (res/Result StoreWriteRes str)
+    (match (ds/drive-verify-bundle b)
+      ((res/Err e) (res/Err e))
+      ((res/Ok _)
+       (let* ((m (ds/drivebundle-manifest b))
+              (addr (ds/drivemanifest-drive-addr m))
+              (gen (ds/drivemanifest-gen m))
+              (wire (ds/drive-pack-wire b)))
+         (match (afs/alienfs-opfs-encode gen (drivestore-boot-id st) wire)
+           ((res/Err e) (res/Err e))
+           ((res/Ok frame)
+            (let* ((cur-map (drivestore-slots st))
+                   (prev (get cur-map addr))
+                   (old-a (if (null prev) "" (abslots-slot-a prev)))
+                   (old-b (if (null prev) "" (abslots-slot-b prev)))
+                   (use-a (fx= (fxand gen 1) 1))
+                   (next-ab (if use-a (make-abslots frame old-b) (make-abslots old-a frame)))
+                   (next-slots (put cur-map addr next-ab))
+                   (next-keys (if (fx> (len writable-seed) 0)
+                                (put (drivestore-keys st) addr writable-seed)
+                                (drivestore-keys st))))
+              (res/Ok (make-storewriteres
+                        (make-drivestore (drivestore-boot-id st) next-slots next-keys)
+                        b)))))))))
+
+  ;; Create a brand-new local writable Beaker App Drive from a deterministic/random key seed.
+  (def drive-store-create ((st DriveStore) (key-seed str) (name str) (version str)
+                           (caps-mask i64) (app-aln str) (app-wasm str) (ui-aml str))
+      -> (res/Result StoreWriteRes str)
+    (if (fx= (len key-seed) 0)
+      (res/Err "ERR_DRIVE_KEY: key-seed must be non-empty")
+      (let* ((addr (ds/b32-i2p-from-pubkey key-seed))
+             (b (ds/drive-make-bundle name version addr "" "" 1 caps-mask app-aln app-wasm ui-aml)))
+        (drive-store-put-bundle st b key-seed))))
+
+  ;; Crash-atomic read: selects highest valid A/B AOSOPFS1 frame, unpacks wire, and re-verifies SHA-256!
+  (def drive-store-get ((st DriveStore) (addr str)) -> (res/Result ds/DriveBundle str)
+    (let ((ab (get (drivestore-slots st) addr)))
+      (if (null ab)
+        (res/Err (cat "ERR_DRIVE_NOT_FOUND: " addr))
+        (match (afs/alienfs-opfs-select-ab (abslots-slot-a ab) (abslots-slot-b ab))
+          ((res/Err e) (res/Err e))
+          ((res/Ok frame)
+           (ds/drive-unpack-wire (afs/opfsframe-payload frame)))))))
+
+  ;; Update a writable drive (bumps generation + writes alternating A/B crash-atomic slot).
+  (def drive-store-update ((st DriveStore) (addr str) (new-version str)
+                           (app-aln str) (app-wasm str) (ui-aml str))
+      -> (res/Result StoreWriteRes str)
+    (let ((kseed (get (drivestore-keys st) addr)))
+      (if (null kseed)
+        (res/Err (cat "ERR_DRIVE_READONLY: no local write key for " addr " (fork it first!)"))
+        (match (drive-store-get st addr)
+          ((res/Err e) (res/Err e))
+          ((res/Ok prev)
+           (let* ((pm (ds/drivebundle-manifest prev))
+                  (next-gen (fx+ (ds/drivemanifest-gen pm) 1))
+                  (nb (ds/drive-make-bundle
+                        (ds/drivemanifest-name pm)
+                        new-version
+                        addr
+                        (ds/drivemanifest-parent-addr pm)
+                        (ds/drivemanifest-parent-root pm)
+                        next-gen
+                        (ds/drivemanifest-caps-mask pm)
+                        app-aln app-wasm ui-aml)))
+             (drive-store-put-bundle st nb kseed)))))))
+
+  ;; Beaker Fork: clone any local or remote drive into a new writable keypair with parent provenance!
+  (def drive-store-fork ((st DriveStore) (src-addr str) (new-key-seed str) (new-name str))
+      -> (res/Result StoreWriteRes str)
+    (if (fx= (len new-key-seed) 0)
+      (res/Err "ERR_DRIVE_KEY: fork key-seed must be non-empty")
+      (match (drive-store-get st src-addr)
+        ((res/Err e) (res/Err e))
+        ((res/Ok src)
+         (let* ((sm (ds/drivebundle-manifest src))
+                (new-addr (ds/b32-i2p-from-pubkey new-key-seed))
+                (fork-name (if (fx> (len new-name) 0) new-name (cat (ds/drivemanifest-name sm) "-fork")))
+                (fb (ds/drive-make-bundle
+                      fork-name
+                      (ds/drivemanifest-version sm)
+                      new-addr
+                      (ds/drivemanifest-drive-addr sm)
+                      (ds/drivemanifest-content-root sm)
+                      1
+                      (ds/drivemanifest-caps-mask sm)
+                      (ds/drivebundle-app-aln src)
+                      (ds/drivebundle-app-wasm src)
+                      (ds/drivebundle-ui-aml src))))
+           (drive-store-put-bundle st fb new-key-seed))))))
+
+  ;; Test helper: simulate a torn write / bit-flip in slot A to verify A/B AlienFS recovery.
+  (def drive-store-corrupt-slot-a ((st DriveStore) (addr str)) -> DriveStore
+    (let ((ab (get (drivestore-slots st) addr)))
+      (if (null ab)
+        st
+        (make-drivestore
+          (drivestore-boot-id st)
+          (put (drivestore-slots st) addr (make-abslots "TORN_WRITE_CORRUPT_SLOT_A" (abslots-slot-b ab)))
+          (drivestore-keys st)))))
+
+  ;; Persist one drive's A/B AOSOPFS1 slots + human-readable manifest.json to disk under root-dir/addr/.
+  (def drive-store-save-disk ((st DriveStore) (root-dir str) (addr str)) -> (res/Result bool str) !fs
+    (let ((ab (get (drivestore-slots st) addr)))
+      (if (null ab)
+        (res/Err (cat "ERR_DRIVE_NOT_FOUND: " addr))
+        (match (drive-store-get st addr)
+          ((res/Err e) (res/Err e))
+          ((res/Ok b)
+           (let ((dir (cat root-dir "/" addr)))
+             (if (not (sh/mkdir-p dir))
+               (res/Err (cat "ERR_FS_MKDIR: " dir))
+               (let* ((ok-a (if (fx> (len (abslots-slot-a ab)) 0)
+                              (bytes-write-file (abslots-slot-a ab) (cat dir "/slot_a.aosopfs") 420)
+                              t))
+                      (ok-b (if (fx> (len (abslots-slot-b ab)) 0)
+                              (bytes-write-file (abslots-slot-b ab) (cat dir "/slot_b.aosopfs") 420)
+                              t))
+                      (ok-m (bytes-write-file (ds/drive-manifest-json (ds/drivebundle-manifest b))
+                                              (cat dir "/manifest.json") 420)))
+                 (if (and ok-a ok-b ok-m)
+                   (res/Ok t)
+                   (res/Err (cat "ERR_FS_WRITE: failed writing drive files in " dir)))))))))))
+
+  ;; Recover a drive from disk A/B AOSOPFS1 slots (survives missing/corrupt slot A or slot B).
+  (def drive-store-load-disk ((root-dir str) (addr str)) -> (res/Result ds/DriveBundle str) !fs-ro
+    (let* ((dir (cat root-dir "/" addr))
+           (pa (cat dir "/slot_a.aosopfs"))
+           (pb (cat dir "/slot_b.aosopfs"))
+           (sa (if (sh/file-p pa) (read-file pa) ""))
+           (sb (if (sh/file-p pb) (read-file pb) "")))
+      (match (afs/alienfs-opfs-select-ab sa sb)
+        ((res/Err e) (res/Err e))
+        ((res/Ok frame)
+         (ds/drive-unpack-wire (afs/opfsframe-payload frame)))))))

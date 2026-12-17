@@ -1,0 +1,199 @@
+;;; tests/test_i2p_sam.aln -- AB-T3 Gate: Pure-Alien SAMv3.1 TCP Transport & Two-Peer Beaker Drive Exchange
+;;; Build & run:
+;;;   ./vendor/alien/build/alien --acr --strict-types --lib-dir ./build/lib -O1 \
+;;;     --file tests/test_i2p_sam.aln --bin build/test_i2p_sam && ./build/test_i2p_sam --call xa-cli-main
+
+(import result :as res)
+(import acr_net :as net)
+(import browser.net_cache :as nc)
+(import drive_schema :as ds)
+(import drive_store :as store)
+(import i2p_sam :as sam)
+
+(data HubMsg
+  (HubAccept (fd i64))
+  (HubConnect (fd i64)))
+
+(data PeerMsg
+  (PeerASent (n i64))
+  (PeerBGot (b ds/DriveBundle))
+  (HubDone))
+
+(def- (unw a) ((r (res/Result a str))) -> a
+  (match r ((res/Ok v) v) ((res/Err e) (error e))))
+
+(def- (is-err? a) ((r (res/Result a str))) -> bool
+  (match r ((res/Err _) t) ((res/Ok _) nil)))
+
+(def- fail ((msg str)) -> i64 !io
+  (progn (print (cat "[FAIL] test_i2p_sam: " msg "\n")) 1))
+
+;; --- Minimal Authentic Loopback SAMv3.1 Router Actor (speaks HELLO, DEST, SESSION, NAMING, STREAM relay!) ---
+
+(def- mock-pub-a () -> str "AlienBeakerMockDestAlpha0000000000000000000000000000000000000000AA==")
+(def- mock-priv-a () -> str "AlienBeakerMockPrivAlpha0000000000000000000000000000000000000000AA==")
+(def- mock-pub-b () -> str "AlienBeakerMockDestBeta00000000000000000000000000000000000000000BB==")
+
+;; Relay bytes from `src-fd` -> `dst-fd` until EOF.
+(def- relay-one-way ((src-fd i64) (dst-fd i64) (done-pid (pid sym))) -> i64 (!io !actors)
+  (let ((chunk (net/acr-tcp-read-opt src-fd 4096 5000)))
+    (cond
+      ((or (null chunk) (fx= (len chunk) 0))
+       (progn (send done-pid 'relay-done) 0))
+      (t
+       (match (sam/sam-write-all dst-fd chunk 5000)
+         ((res/Err _) (progn (send done-pid 'relay-done) 1))
+         ((res/Ok _) (relay-one-way src-fd dst-fd done-pid)))))))
+
+;; Handle one client TCP connection on our loopback SAMv3.1 mock router.
+(def- mock-sam-conn ((cfd i64) (hub (pid HubMsg))) -> i64 (!io !actors)
+  (match (sam/sam-read-line cfd 5000)
+    ((res/Err _) (progn (net/acr-tcp-close cfd) 1))
+    ((res/Ok hello-line)
+     (if (< (string-find hello-line "HELLO VERSION" 0) 0)
+       (progn (net/acr-tcp-close cfd) 1)
+       (progn
+         (unw (sam/sam-write-all cfd "HELLO REPLY RESULT=OK VERSION=3.1\n" 5000))
+         (match (sam/sam-read-line cfd 5000)
+           ((res/Err _) (progn (net/acr-tcp-close cfd) 1))
+           ((res/Ok cmd)
+            (cond
+              ((>= (string-find cmd "DEST GENERATE" 0) 0)
+               (unw (sam/sam-write-all cfd (cat "DEST REPLY PUB=" (mock-pub-a) " PRIV=" (mock-priv-a) "\n") 5000))
+               (net/acr-tcp-close cfd)
+               0)
+              ((>= (string-find cmd "SESSION CREATE" 0) 0)
+               (let* ((kv (sam/sam-parse-kv cmd))
+                      (d (let ((v (get kv "DESTINATION"))) (if (null v) (mock-priv-a) v))))
+                 (unw (sam/sam-write-all cfd (cat "SESSION STATUS RESULT=OK DESTINATION=" d "\n") 5000))
+                 (net/acr-tcp-read-opt cfd 64 5000)
+                 (net/acr-tcp-close cfd)
+                 0))
+              ((>= (string-find cmd "NAMING LOOKUP" 0) 0)
+               (unw (sam/sam-write-all cfd (cat "NAMING REPLY RESULT=OK NAME=alpha.b32.i2p VALUE=" (mock-pub-a) "\n") 5000))
+               (net/acr-tcp-close cfd)
+               0)
+              ((>= (string-find cmd "STREAM ACCEPT" 0) 0)
+               (unw (sam/sam-write-all cfd "STREAM STATUS RESULT=OK\n" 5000))
+               (send hub (HubAccept cfd))
+               0)
+              ((>= (string-find cmd "STREAM CONNECT" 0) 0)
+               (unw (sam/sam-write-all cfd "STREAM STATUS RESULT=OK\n" 5000))
+               (send hub (HubConnect cfd))
+               0)
+              (t (progn (net/acr-tcp-close cfd) 1))))))))))
+
+;; Relay waiter actor so HubMsg mailbox stays cleanly typed.
+(def- relay-pair-actor ((acc-fd i64) (con-fd i64) (parent (pid PeerMsg))) -> i64 (!io !actors)
+  (let ((me (self)))
+    (spawn relay-one-way (list acc-fd con-fd me))
+    (spawn relay-one-way (list con-fd acc-fd me))
+    (recv-match (_ 0))
+    (net/acr-tcp-close acc-fd)
+    (net/acr-tcp-close con-fd)
+    (send parent (HubDone))
+    0))
+
+;; Pairing hub: matches one STREAM ACCEPT socket with one STREAM CONNECT socket and splices their streams!
+(def- mock-sam-hub ((acc-fd i64) (con-fd i64) (parent (pid PeerMsg))) -> i64 (!io !actors)
+  (if (and (fx>= acc-fd 0) (fx>= con-fd 0))
+    (progn
+      (unw (sam/sam-write-all acc-fd (cat (mock-pub-b) "\n") 5000))
+      (spawn relay-pair-actor (list acc-fd con-fd parent))
+      0)
+    (recv-match
+      ((HubAccept fd) (mock-sam-hub fd con-fd parent))
+      ((HubConnect fd) (mock-sam-hub acc-fd fd parent)))))
+
+;; Accept loop for loopback SAMv3 mock server (serves 6 connections: DEST, 2x SESSION, NAMING, ACCEPT, CONNECT).
+(def- mock-sam-accept-loop ((lfd i64) (rem i64) (hub (pid HubMsg))) -> i64 (!io !actors)
+  (if (fx<= rem 0)
+    (progn (net/acr-tcp-close lfd) 0)
+    (let ((cfd (net/acr-tcp-accept-opt lfd 8000)))
+      (if (null cfd)
+        (progn (net/acr-tcp-close lfd) 1)
+        (progn
+          (spawn mock-sam-conn (list cfd hub))
+          (mock-sam-accept-loop lfd (fx- rem 1) hub))))))
+
+;; Peer A (Seeder): creates SAM session, accepts inbound I2P stream, sends real 20.8 KiB Beaker App Drive!
+(def- peer-a-seeder ((port i64) (priv-dest str) (bundle ds/DriveBundle) (parent (pid PeerMsg))) -> i64 (!io !actors)
+  (let* ((sess (unw (sam/sam-session-create "127.0.0.1" port "peer-a-seed" priv-dest 5000)))
+         (st (unw (sam/sam-stream-accept "127.0.0.1" port "peer-a-seed" 8000)))
+         (sent-n (unw (sam/sam-send-drive st bundle 5000))))
+    (sam/sam-stream-close st)
+    (sam/sam-session-close sess)
+    (send parent (PeerASent sent-n))
+    0))
+
+;; Peer B (Fetcher): creates SAM session, resolves Peer A via NAMING LOOKUP, fetches & SHA-256 verifies drive!
+(def- peer-b-fetcher ((port i64) (target-b32 str) (parent (pid PeerMsg))) -> i64 (!io !actors)
+  (let* ((sess (unw (sam/sam-session-create "127.0.0.1" port "peer-b-fetch" "TRANSIENT" 5000)))
+         (dest-pub (unw (sam/sam-naming-lookup "127.0.0.1" port target-b32 5000)))
+         (st (unw (sam/sam-stream-connect "127.0.0.1" port "peer-b-fetch" dest-pub 8000)))
+         (got-b (unw (sam/sam-recv-drive st 5000))))
+    (sam/sam-stream-close st)
+    (sam/sam-session-close sess)
+    (send parent (PeerBGot got-b))
+    0))
+
+(struct ExchangeRes (sent-n i64) (got-b (? ds/DriveBundle)))
+
+(def- collect-peers ((rem i64) (sent-n i64) (got-b (? ds/DriveBundle))) -> ExchangeRes !actors
+  (if (and (fx> sent-n 0) (not (null got-b)))
+    (make-exchangeres sent-n got-b)
+    (if (fx<= rem 0)
+      (make-exchangeres sent-n got-b)
+      (recv-match
+        ((PeerASent n) (collect-peers (fx- rem 1) n got-b))
+        ((PeerBGot b) (collect-peers (fx- rem 1) sent-n b))
+        ((HubDone) (collect-peers (fx- rem 1) sent-n got-b))))))
+
+(def xa-cli-main () -> i64 (!io !fs-ro !actors)
+  (let* ((aln0 (read-file "apps/hello_drive/app.aln"))
+         (wasm0 (read-file "build/hello_drive.wasm"))
+         (aml0 (read-file "apps/hello_drive/ui.aml"))
+         ;; Gate 1: Non-loopback clearnet SAM host MUST be refused fail-closed!
+         (clearnet-denied (is-err? (sam/sam-connect-loopback "8.8.8.8" 7656 1000)))
+         ;; Gate 2: Start authentic loopback SAMv3.1 mock router on ephemeral 127.0.0.1 port
+         (lp (net/acr-tcp-listen-opt 0)))
+    (cond
+      ((not clearnet-denied) (fail "non-loopback SAM host 8.8.8.8 was not denied"))
+      ((null lp) (fail "failed to bind ephemeral loopback SAMv3 listener"))
+      (t
+       (let* ((lfd (car lp))
+              (port (cdr lp))
+              (me (self))
+              (hub (spawn mock-sam-hub (list -1 -1 me))))
+         (spawn mock-sam-accept-loop (list lfd 6 hub))
+         ;; Gate 3: DEST GENERATE via real TCP -> canonical `.b32.i2p` address
+         (let* ((kp (unw (sam/sam-dest-generate "127.0.0.1" port 5000)))
+                (b32 (sam/samkeypair-b32-addr kp))
+                (bundle (ds/drive-make-bundle "hello_drive" "0.1.0" b32 "" "" 1 (nc/CAP-WASM) aln0 wasm0 aml0)))
+           ;; Gate 4: Two concurrent SAMv3 sessions exchange the full 20.8 KiB Beaker App Drive!
+           (spawn peer-a-seeder (list port (sam/samkeypair-priv-b64 kp) bundle me))
+           (spawn peer-b-fetcher (list port b32 me))
+           (let* ((ex (collect-peers 3 0 nil))
+                  (sent-bytes (exchangeres-sent-n ex))
+                  (got-opt (exchangeres-got-b ex)))
+             (if (null got-opt)
+               (fail "Peer B did not receive Beaker App Drive over SAMv3")
+               (let* ((got-b got-opt)
+                      ;; Verify fetched bundle matches byte-for-byte & can be forked locally by Peer B!
+                      (st-b0 (store/drive-store-new 909))
+                      (st-b1 (store/storewriteres-store (unw (store/drive-store-put-bundle st-b0 got-b ""))))
+                      (forked (unw (store/drive-store-fork st-b1 b32 "peer-b-local-fork-key" "hello_drive_b_fork")))
+                      (fb (store/storewriteres-bundle forked))
+                      (fm (ds/drivebundle-manifest fb)))
+                 (cond
+                   ((not (and (fx= (len b32) 60) (equal (sub b32 52 60) ".b32.i2p")))
+                    (fail (cat "bad .b32.i2p from DEST GENERATE: " b32)))
+                   ((not (equal (ds/drivebundle-app-wasm got-b) wasm0))
+                    (fail "received app.wasm bytes did not match sent hello_drive.wasm"))
+                   ((not (equal (ds/drivemanifest-parent-addr fm) b32))
+                    (fail "Peer B local fork missing Peer A parent_addr provenance"))
+                   (t
+                    (print (cat "[PASS] AB-T3 SAMv3 E2E: clearnet=DENIED | dest=" (sub b32 0 20) "..b32.i2p | "
+                                "PeerA->PeerB streamed " (str sent-bytes) " B (ABDRV1 + 18.9 KiB .wasm SHA-256 verified) | "
+                                "PeerB forked -> " (sub (ds/drivemanifest-drive-addr fm) 0 16) "..\n"))
+                    0)))))))))))

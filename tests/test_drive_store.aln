@@ -1,0 +1,95 @@
+;;; tests/test_drive_store.aln -- AB-T2 Gate: Content-Addressed Beaker App Drives & AlienFS A/B Store
+;;; Run: ./vendor/alien/build/alien-run --lib-dir ./vendor/alien/lib --lib-dir ./src tests/test_drive_store.aln
+
+(import result :as res)
+(import browser.net_cache :as nc)
+(import drive_schema :as ds)
+(import drive_store :as store)
+
+(def- (unw a) ((r (res/Result a str))) -> a
+  (match r ((res/Ok v) v) ((res/Err e) (error e))))
+
+(def- (is-err? a) ((r (res/Result a str))) -> bool
+  (match r ((res/Err _) t) ((res/Ok _) nil)))
+
+(def- fail ((msg str)) -> i64 !io
+  (progn (print (cat "[FAIL] test_drive_store: " msg "\n")) 1))
+
+(def xa-cli-main () -> i64 (!io !fs)
+  (let* ((aln0 (read-file "apps/hello_drive/app.aln"))
+         (wasm0 (read-file "build/hello_drive.wasm"))
+         (aml0 (read-file "apps/hello_drive/ui.aml"))
+         ;; 1. Create writable Beaker App Drive from real hello_drive artifacts
+         (st0 (store/drive-store-new 777))
+         (c1 (unw (store/drive-store-create st0 "i2p-dest-pubkey-alpha-v1" "hello_drive" "0.1.0"
+                                            (nc/CAP-WASM) aln0 wasm0 aml0)))
+         (st1 (store/storewriteres-store c1))
+         (b1 (store/storewriteres-bundle c1))
+         (m1 (ds/drivebundle-manifest b1))
+         (addr1 (ds/drivemanifest-drive-addr m1))
+         (root1 (ds/drivemanifest-content-root m1))
+         ;; Verify canonical 60-char `.b32.i2p` address (52 base32 chars + ".b32.i2p")
+         (addr1-ok (and (fx= (len addr1) 60)
+                        (equal (sub addr1 52 60) ".b32.i2p")
+                        (fx= (len root1) 64)))
+         ;; 2. Verify tamper detection rejects 1-byte corrupted app.wasm fail-closed
+         (tampered (ds/make-drivebundle m1 aln0 (cat wasm0 "X") aml0))
+         (tamper-rejected (is-err? (ds/drive-verify-bundle tampered)))
+         ;; 3. Update drive gen 1 -> 2 (writes slot B while slot A retains gen 1)
+         (aml1 (cat aml0 ";; gen2"))
+         (u2 (unw (store/drive-store-update st1 addr1 "0.1.1" aln0 wasm0 aml1)))
+         (st2 (store/storewriteres-store u2))
+         (b2 (store/storewriteres-bundle u2))
+         (root2 (ds/drivemanifest-content-root (ds/drivebundle-manifest b2)))
+         ;; 4. Simulate torn write on slot A -> AlienFS A/B selector MUST still recover clean gen 2 from slot B!
+         (st2-torn (store/drive-store-corrupt-slot-a st2 addr1))
+         (rec-b2 (unw (store/drive-store-get st2-torn addr1)))
+         (ab-recover-ok (and (fx= (ds/drivemanifest-gen (ds/drivebundle-manifest rec-b2)) 2)
+                             (equal (ds/drivebundle-app-wasm rec-b2) wasm0)
+                             (equal (ds/drivebundle-ui-aml rec-b2) aml1)))
+         ;; 5. Add a read-only remote drive (no local write key), verify direct update denied, then FORK it!
+         (rem-addr (ds/b32-i2p-from-pubkey "remote-peer-dest-beta"))
+         (rem-b (ds/drive-make-bundle "peer_chat" "1.0.0" rem-addr "" "" 1 (nc/CAP-WASM) aln0 wasm0 aml0))
+         (st3 (store/storewriteres-store (unw (store/drive-store-put-bundle st2 rem-b ""))))
+         (readonly-denied (is-err? (store/drive-store-update st3 rem-addr "1.0.1" aln0 wasm0 aml1)))
+         (f1 (unw (store/drive-store-fork st3 rem-addr "local-fork-key-gamma" "peer_chat_my_fork")))
+         (st4 (store/storewriteres-store f1))
+         (fb1 (store/storewriteres-bundle f1))
+         (fm1 (ds/drivebundle-manifest fb1))
+         (fork-addr (ds/drivemanifest-drive-addr fm1))
+         (fork-prov-ok (and (not (equal fork-addr rem-addr))
+                            (equal (ds/drivemanifest-parent-addr fm1) rem-addr)
+                            (equal (ds/drivemanifest-parent-root fm1)
+                                   (ds/drivemanifest-content-root (ds/drivebundle-manifest rem-b)))))
+         ;; Mutate the fork and verify original remote drive is untouched
+         (fu (unw (store/drive-store-update st4 fork-addr "1.0.1-fork" (cat aln0 ";; mutated") wasm0 aml1)))
+         (st5 (store/storewriteres-store fu))
+         (orig-still (unw (store/drive-store-get st5 rem-addr)))
+         (fork-now (unw (store/drive-store-get st5 fork-addr)))
+         (isolation-ok (and (equal (ds/drivebundle-app-aln orig-still) aln0)
+                            (equal (ds/drivebundle-app-aln fork-now) (cat aln0 ";; mutated"))))
+         ;; 6. Full binary wire round-trip (ABDRV1) + disk AOSOPFS1 persistence round-trip
+         (wire (ds/drive-pack-wire fork-now))
+         (wire-rt (unw (ds/drive-unpack-wire wire)))
+         (wire-ok (and (equal (ds/drivebundle-app-wasm wire-rt) wasm0)
+                       (equal (ds/drivemanifest-content-root (ds/drivebundle-manifest wire-rt))
+                              (ds/drivemanifest-content-root (ds/drivebundle-manifest fork-now)))))
+         (_saved (unw (store/drive-store-save-disk st5 "build/test_drives" fork-addr)))
+         (disk-rt (unw (store/drive-store-load-disk "build/test_drives" fork-addr)))
+         (disk-ok (and (equal (ds/drivebundle-app-wasm disk-rt) wasm0)
+                       (fx= (ds/drivemanifest-gen (ds/drivebundle-manifest disk-rt)) 2))))
+    (cond
+      ((not addr1-ok) (fail (cat "invalid .b32.i2p addr or root: " addr1)))
+      ((not tamper-rejected) (fail "tampered app.wasm was not rejected"))
+      ((equal root1 root2) (fail "content-root failed to change after drive update"))
+      ((not ab-recover-ok) (fail "AlienFS A/B torn-slot recovery failed"))
+      ((not readonly-denied) (fail "read-only remote drive allowed direct update"))
+      ((not fork-prov-ok) (fail "fork provenance mismatch"))
+      ((not isolation-ok) (fail "fork mutation leaked into source drive"))
+      ((not wire-ok) (fail "ABDRV1 binary wire round-trip mismatch"))
+      ((not disk-ok) (fail "disk AOSOPFS1 persistence round-trip failed"))
+      (t
+       (print (cat "[PASS] AB-T2 DriveStore: addr=" addr1 " | root=" (sub root1 0 16) ".. | "
+                   "tamper=REJECTED | A/B torn-slot=RECOVERED | fork=" (sub fork-addr 0 16) ".. (prov OK) | "
+                   "wire=" (str (len wire)) " B | disk AOSOPFS1=OK\n"))
+       0))))

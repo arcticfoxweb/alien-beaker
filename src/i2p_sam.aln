@@ -1,0 +1,336 @@
+;;; src/i2p_sam.aln -- Pure-Alien I2P SAMv3.1 TCP Transport Client (`lib/acr_net.aln`)
+;;; Talks strictly to a local loopback `i2pd` SAMv3 sidecar (`127.0.0.1` ONLY — refuses any clearnet host!).
+;;; Supports:
+;;;   - HELLO VERSION MIN=3.1 MAX=3.1
+;;;   - DEST GENERATE SIGNATURE_TYPE=7 (Ed25519) + canonical I2P base64 decode -> `.b32.i2p` address
+;;;   - SESSION CREATE STYLE=STREAM
+;;;   - NAMING LOOKUP
+;;;   - STREAM ACCEPT & STREAM CONNECT
+;;;   - Length-prefixed binary `ABDRV1` Beaker App Drive transfer with fail-closed SHA-256 verification
+
+(module i2p_sam
+  (export SAM-DEFAULT-HOST SAM-DEFAULT-PORT SAM-MAX-DRIVE-BYTES
+          SamKeypair make-samkeypair samkeypair-pub-b64 samkeypair-priv-b64 samkeypair-b32-addr
+          SamSession make-samsession samsession-ctrl-fd samsession-id samsession-dest
+          SamStream make-samstream samstream-fd samstream-peer-dest
+          i2p-b64-decode sam-parse-kv sam-read-line sam-write-all sam-read-exact
+          sam-connect-loopback sam-hello sam-dest-generate
+          sam-session-create sam-session-close sam-naming-lookup
+          sam-stream-accept sam-stream-connect sam-stream-close
+          sam-send-drive sam-recv-drive)
+
+  (import result :as res)
+  (import acr_net :as net)
+  (import common_util :as _cu)
+  (import drive_schema :as ds)
+
+  (def SAM-DEFAULT-HOST () -> str "127.0.0.1")
+  (def SAM-DEFAULT-PORT () -> i64 7656)
+  (def SAM-MAX-DRIVE-BYTES () -> i64 262144)
+
+  (struct SamKeypair (pub-b64 str) (priv-b64 str) (b32-addr str))
+  (struct SamSession (ctrl-fd i64) (id str) (dest str))
+  (struct SamStream (fd i64) (peer-dest str))
+
+  ;; --- I2P Base64 decoder (uses `-` and `~` instead of `+` and `/`) ---
+
+  (def- i2p-b64-val ((b i64)) -> i64
+    (cond
+      ((and (fx>= b 65) (fx<= b 90)) (fx- b 65))         ;; A-Z -> 0..25
+      ((and (fx>= b 97) (fx<= b 122)) (fx- b 71))        ;; a-z -> 26..51
+      ((and (fx>= b 48) (fx<= b 57)) (fx+ b 4))          ;; 0-9 -> 52..61
+      ((fx= b 45) 62)                                     ;; '-' -> 62
+      ((fx= b 126) 63)                                    ;; '~' -> 63
+      (t -1)))
+
+  (def- i2p-b64-dec-go ((s str) (i i64) (n i64) (acc i64) (bits i64) (sb !strbuf)) -> str
+    (if (fx>= i n)
+      (strbuf-to-str sb)
+      (let* ((b (byte s i))
+             (v (i2p-b64-val b)))
+        (if (fx< v 0)
+          (i2p-b64-dec-go s (fx+ i 1) n acc bits sb)
+          (let* ((acc1 (fxor (fxshl acc 6) v))
+                 (bits1 (fx+ bits 6)))
+            (if (fx>= bits1 8)
+              (let* ((shift (fx- bits1 8))
+                     (out-b (fxand (fxshr acc1 shift) 255))
+                     (mask (fx- (fxshl 1 shift) 1)))
+                (i2p-b64-dec-go s (fx+ i 1) n (fxand acc1 mask) shift (strbuf-push-byte! sb out-b)))
+              (i2p-b64-dec-go s (fx+ i 1) n acc1 bits1 sb)))))))
+
+  ;; Decode I2P Base64 destination string into raw bytes (for `.b32.i2p` SHA-256 derivation).
+  (def i2p-b64-decode ((s str)) -> str
+    (i2p-b64-dec-go s 0 (len s) 0 0 (strbuf-new (len s))))
+
+  ;; --- Strict loopback-only TCP & SAMv3 line helpers ---
+
+  (def- loopback-host? ((host str)) -> bool
+    (or (equal host "127.0.0.1") (equal host "localhost")))
+
+  ;; Connect strictly to loopback SAMv3 bridge; refuses any external clearnet IP/host fail-closed!
+  (def sam-connect-loopback ((host str) (port i64) (timeout-ms i64)) -> (res/Result i64 str) !io
+    (cond
+      ((not (loopback-host? host))
+       (res/Err (cat "ERR_SAM_CLEARNET_DENIED: refusing non-loopback SAM host " host)))
+      ((or (fx<= port 0) (fx> port 65535))
+       (res/Err "ERR_SAM_PORT: invalid TCP port"))
+      (t
+       (let ((fd (net/acr-tcp-connect-opt host port timeout-ms)))
+         (if (null fd)
+           (res/Err (cat "ERR_SAM_CONNECT: could not reach SAM bridge at " host ":" (str port)))
+           (res/Ok fd))))))
+
+  ;; Write all bytes of `data` over TCP socket `fd`.
+  (def sam-write-all ((fd i64) (data str) (timeout-ms i64)) -> (res/Result i64 str) !io
+    (let ((nw (net/acr-tcp-write-opt fd data timeout-ms)))
+      (cond
+        ((null nw) (res/Err "ERR_SAM_WRITE: socket write timeout or error"))
+        ((not (fx= nw (len data))) (res/Err "ERR_SAM_WRITE: short write"))
+        (t (res/Ok nw)))))
+
+  ;; Read one `\n`-terminated ASCII SAMv3 reply line (1 byte at a time so stream payload bytes stay intact!).
+  (def- read-line-go ((fd i64) (timeout-ms i64) (max-len i64) (got i64) (sb !strbuf)) -> (res/Result str str) !io
+    (if (fx>= got max-len)
+      (res/Err "ERR_SAM_LINE: reply exceeded max line length")
+      (let ((ch (net/acr-tcp-read-opt fd 1 timeout-ms)))
+        (cond
+          ((null ch) (res/Err "ERR_SAM_READ: socket timeout or error"))
+          ((fx= (len ch) 0) (res/Err "ERR_SAM_EOF: unexpected EOF reading SAM reply"))
+          ((fx= (byte ch 0) 10) (res/Ok (strbuf-to-str sb)))
+          ((fx= (byte ch 0) 13) (read-line-go fd timeout-ms max-len (fx+ got 1) sb))
+          (t (read-line-go fd timeout-ms max-len (fx+ got 1) (strbuf-push-byte! sb (byte ch 0))))))))
+
+  (def sam-read-line ((fd i64) (timeout-ms i64)) -> (res/Result str str) !io
+    (read-line-go fd timeout-ms 16384 0 (strbuf-new 256)))
+
+  ;; Read exact byte count from TCP stream `fd`.
+  (def- read-exact-go ((fd i64) (want i64) (timeout-ms i64) (got i64) (chunks (list str))) -> (res/Result str str) !io
+    (if (fx>= got want)
+      (res/Ok (bytes-concat (reverse chunks)))
+      (let ((chunk (net/acr-tcp-read-opt fd (fx- want got) timeout-ms)))
+        (cond
+          ((null chunk) (res/Err "ERR_SAM_READ: stream read timeout or error"))
+          ((fx= (len chunk) 0) (res/Err "ERR_SAM_EOF: unexpected EOF on stream payload"))
+          (t (read-exact-go fd want timeout-ms (fx+ got (len chunk)) (cons chunk chunks)))))))
+
+  (def sam-read-exact ((fd i64) (want i64) (timeout-ms i64)) -> (res/Result str str) !io
+    (if (fx< want 0)
+      (res/Err "ERR_SAM_READ: negative byte count")
+      (read-exact-go fd want timeout-ms 0 nil)))
+
+  ;; --- SAMv3 key=value token parser ---
+
+  (def- skip-sp ((s str) (i i64) (n i64)) -> i64
+    (if (and (fx< i n) (fx= (byte s i) 32)) (skip-sp s (fx+ i 1) n) i))
+
+  (def- scan-tok-end ((s str) (i i64) (n i64)) -> i64
+    (if (or (fx>= i n) (fx= (byte s i) 32)) i (scan-tok-end s (fx+ i 1) n)))
+
+  (def- parse-kv-go ((s str) (i i64) (n i64) (acc (map str str))) -> (map str str)
+    (let ((p (skip-sp s i n)))
+      (if (fx>= p n)
+        acc
+        (let* ((e (scan-tok-end s p n))
+               (tok (sub s p e))
+               (eq (string-find tok "=" 0)))
+          (if (fx> eq 0)
+            (let ((k (sub tok 0 eq))
+                  (v (sub tok (fx+ eq 1) (len tok))))
+              (parse-kv-go s e n (put acc k v)))
+            (parse-kv-go s e n acc))))))
+
+  ;; Parse space-separated SAMv3 `KEY=VALUE` tokens into a persistent map.
+  (def sam-parse-kv ((line str)) -> (map str str)
+    (parse-kv-go line 0 (len line) (map)))
+
+  (def- kv-or ((m (map str str)) (k str) (dflt str)) -> str
+    (let ((v (get m k))) (if (null v) dflt v)))
+
+  ;; --- Authentic SAMv3.1 Protocol Commands ---
+
+  ;; 1. HELLO VERSION MIN=3.1 MAX=3.1
+  (def sam-hello ((fd i64) (timeout-ms i64)) -> (res/Result str str) !io
+    (match (sam-write-all fd "HELLO VERSION MIN=3.1 MAX=3.1\n" timeout-ms)
+      ((res/Err e) (res/Err e))
+      ((res/Ok _)
+       (match (sam-read-line fd timeout-ms)
+         ((res/Err e) (res/Err e))
+         ((res/Ok line)
+          (let* ((kv (sam-parse-kv line))
+                 (r (kv-or kv "RESULT" ""))
+                 (v (kv-or kv "VERSION" "")))
+            (if (equal r "OK")
+              (res/Ok v)
+              (res/Err (cat "ERR_SAM_HELLO: " line)))))))))
+
+  ;; 2. DEST GENERATE SIGNATURE_TYPE=7 (Ed25519) -> SamKeypair with derived `.b32.i2p` address
+  (def sam-dest-generate ((host str) (port i64) (timeout-ms i64)) -> (res/Result SamKeypair str) !io
+    (match (sam-connect-loopback host port timeout-ms)
+      ((res/Err e) (res/Err e))
+      ((res/Ok fd)
+       (let ((out
+               (match (sam-hello fd timeout-ms)
+                 ((res/Err e) (res/Err e))
+                 ((res/Ok _)
+                  (match (sam-write-all fd "DEST GENERATE SIGNATURE_TYPE=7\n" timeout-ms)
+                    ((res/Err e) (res/Err e))
+                    ((res/Ok _)
+                     (match (sam-read-line fd timeout-ms)
+                       ((res/Err e) (res/Err e))
+                       ((res/Ok line)
+                        (let* ((kv (sam-parse-kv line))
+                               (pub (kv-or kv "PUB" ""))
+                               (priv (kv-or kv "PRIV" "")))
+                          (if (and (fx> (len pub) 0) (fx> (len priv) 0))
+                            (res/Ok (make-samkeypair pub priv (ds/b32-i2p-from-pubkey (i2p-b64-decode pub))))
+                            (res/Err (cat "ERR_SAM_DEST: " line))))))))))))
+         (progn (net/acr-tcp-close fd) out)))))
+
+  ;; 3. SESSION CREATE STYLE=STREAM ID=<session-id> DESTINATION=<priv-dest-or-TRANSIENT>
+  ;;    Keeps control socket open for the lifetime of the I2P session (SAMv3 requirement!).
+  (def sam-session-create ((host str) (port i64) (session-id str) (priv-dest str) (timeout-ms i64))
+      -> (res/Result SamSession str) !io
+    (match (sam-connect-loopback host port timeout-ms)
+      ((res/Err e) (res/Err e))
+      ((res/Ok fd)
+       (let* ((dest-arg (if (fx> (len priv-dest) 0) priv-dest "TRANSIENT"))
+              (cmd (cat "SESSION CREATE STYLE=STREAM ID=" session-id " DESTINATION=" dest-arg " SIGNATURE_TYPE=7\n"))
+              (out
+                (match (sam-hello fd timeout-ms)
+                  ((res/Err e) (res/Err e))
+                  ((res/Ok _)
+                   (match (sam-write-all fd cmd timeout-ms)
+                     ((res/Err e) (res/Err e))
+                     ((res/Ok _)
+                      (match (sam-read-line fd timeout-ms)
+                        ((res/Err e) (res/Err e))
+                        ((res/Ok line)
+                         (let* ((kv (sam-parse-kv line))
+                                (r (kv-or kv "RESULT" ""))
+                                (d (kv-or kv "DESTINATION" dest-arg)))
+                           (if (equal r "OK")
+                             (res/Ok (make-samsession fd session-id d))
+                             (res/Err (cat "ERR_SAM_SESSION: " line))))))))))))
+         (match out
+           ((res/Ok _) out)
+           ((res/Err _) (progn (net/acr-tcp-close fd) out)))))))
+
+  (def sam-session-close ((sess SamSession)) -> bool !io
+    (net/acr-tcp-close (samsession-ctrl-fd sess)))
+
+  ;; 4. NAMING LOOKUP NAME=<name-or-b32.i2p> -> full I2P Base64 destination
+  (def sam-naming-lookup ((host str) (port i64) (name str) (timeout-ms i64)) -> (res/Result str str) !io
+    (match (sam-connect-loopback host port timeout-ms)
+      ((res/Err e) (res/Err e))
+      ((res/Ok fd)
+       (let ((out
+               (match (sam-hello fd timeout-ms)
+                 ((res/Err e) (res/Err e))
+                 ((res/Ok _)
+                  (match (sam-write-all fd (cat "NAMING LOOKUP NAME=" name "\n") timeout-ms)
+                    ((res/Err e) (res/Err e))
+                    ((res/Ok _)
+                     (match (sam-read-line fd timeout-ms)
+                       ((res/Err e) (res/Err e))
+                       ((res/Ok line)
+                        (let* ((kv (sam-parse-kv line))
+                               (r (kv-or kv "RESULT" ""))
+                               (v (kv-or kv "VALUE" "")))
+                          (if (and (equal r "OK") (fx> (len v) 0))
+                            (res/Ok v)
+                            (res/Err (cat "ERR_SAM_NAMING: " line))))))))))))
+         (progn (net/acr-tcp-close fd) out)))))
+
+  ;; 5. STREAM ACCEPT ID=<session-id> SILENT=false -> awaits remote peer over I2P tunnel
+  (def sam-stream-accept ((host str) (port i64) (session-id str) (timeout-ms i64))
+      -> (res/Result SamStream str) !io
+    (match (sam-connect-loopback host port timeout-ms)
+      ((res/Err e) (res/Err e))
+      ((res/Ok fd)
+       (let ((out
+               (match (sam-hello fd timeout-ms)
+                 ((res/Err e) (res/Err e))
+                 ((res/Ok _)
+                  (match (sam-write-all fd (cat "STREAM ACCEPT ID=" session-id " SILENT=false\n") timeout-ms)
+                    ((res/Err e) (res/Err e))
+                    ((res/Ok _)
+                     (match (sam-read-line fd timeout-ms)
+                       ((res/Err e) (res/Err e))
+                       ((res/Ok st-line)
+                        (let* ((kv (sam-parse-kv st-line))
+                               (r (kv-or kv "RESULT" "")))
+                          (if (not (equal r "OK"))
+                            (res/Err (cat "ERR_SAM_ACCEPT: " st-line))
+                            (match (sam-read-line fd timeout-ms)
+                              ((res/Err e) (res/Err e))
+                              ((res/Ok peer-line)
+                               (res/Ok (make-samstream fd peer-line))))))))))))))
+         (match out
+           ((res/Ok _) out)
+           ((res/Err _) (progn (net/acr-tcp-close fd) out)))))))
+
+  ;; 6. STREAM CONNECT ID=<session-id> DESTINATION=<dest-pub-b64> SILENT=false
+  (def sam-stream-connect ((host str) (port i64) (session-id str) (dest-pub str) (timeout-ms i64))
+      -> (res/Result SamStream str) !io
+    (match (sam-connect-loopback host port timeout-ms)
+      ((res/Err e) (res/Err e))
+      ((res/Ok fd)
+       (let ((out
+               (match (sam-hello fd timeout-ms)
+                 ((res/Err e) (res/Err e))
+                 ((res/Ok _)
+                  (match (sam-write-all fd (cat "STREAM CONNECT ID=" session-id " DESTINATION=" dest-pub " SILENT=false\n") timeout-ms)
+                    ((res/Err e) (res/Err e))
+                    ((res/Ok _)
+                     (match (sam-read-line fd timeout-ms)
+                       ((res/Err e) (res/Err e))
+                       ((res/Ok st-line)
+                        (let* ((kv (sam-parse-kv st-line))
+                               (r (kv-or kv "RESULT" "")))
+                          (if (equal r "OK")
+                            (res/Ok (make-samstream fd dest-pub))
+                            (res/Err (cat "ERR_SAM_CONNECT_STREAM: " st-line))))))))))))
+         (match out
+           ((res/Ok _) out)
+           ((res/Err _) (progn (net/acr-tcp-close fd) out)))))))
+
+  (def sam-stream-close ((st SamStream)) -> bool !io
+    (net/acr-tcp-close (samstream-fd st)))
+
+  ;; --- Length-Prefixed Binary Beaker App Drive Framing over SAMv3 Stream ---
+
+  (def- u32le-bytes ((v i64)) -> str
+    (let* (((s0 !strbuf) (strbuf-new 4))
+           ((s1 !strbuf) (strbuf-push-byte! s0 (fxand v 255)))
+           ((s2 !strbuf) (strbuf-push-byte! s1 (fxand (fxshr v 8) 255)))
+           ((s3 !strbuf) (strbuf-push-byte! s2 (fxand (fxshr v 16) 255)))
+           ((s4 !strbuf) (strbuf-push-byte! s3 (fxand (fxshr v 24) 255))))
+      (strbuf-to-str s4)))
+
+  ;; Send verified `ABDRV1` Beaker App Drive bundle across an open SAMv3 stream.
+  (def sam-send-drive ((st SamStream) (b ds/DriveBundle) (timeout-ms i64)) -> (res/Result i64 str) !io
+    (match (ds/drive-verify-bundle b)
+      ((res/Err e) (res/Err e))
+      ((res/Ok _)
+       (let* ((wire (ds/drive-pack-wire b))
+              (wlen (len wire)))
+         (if (fx> wlen (SAM-MAX-DRIVE-BYTES))
+           (res/Err "ERR_SAM_DRIVE_SIZE: drive exceeds 256 KiB transfer cap")
+           (match (sam-write-all (samstream-fd st) (cat (u32le-bytes wlen) wire) timeout-ms)
+             ((res/Err e) (res/Err e))
+             ((res/Ok _) (res/Ok wlen))))))))
+
+  ;; Receive + fail-closed SHA-256 verify an `ABDRV1` Beaker App Drive bundle from an open SAMv3 stream.
+  (def sam-recv-drive ((st SamStream) (timeout-ms i64)) -> (res/Result ds/DriveBundle str) !io
+    (match (sam-read-exact (samstream-fd st) 4 timeout-ms)
+      ((res/Err e) (res/Err e))
+      ((res/Ok hdr)
+       (let ((wlen (_cu/rd-u32 hdr 0)))
+         (cond
+           ((or (fx<= wlen 0) (fx> wlen (SAM-MAX-DRIVE-BYTES)))
+            (res/Err (cat "ERR_SAM_DRIVE_SIZE: invalid frame length " (str wlen))))
+           (t
+            (match (sam-read-exact (samstream-fd st) wlen timeout-ms)
+              ((res/Err e) (res/Err e))
+              ((res/Ok wire) (ds/drive-unpack-wire wire))))))))))

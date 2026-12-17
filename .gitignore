@@ -7,3 +7,5 @@ __pycache__/
 *.o
 *.xao
 .DS_Store
+desktop/**/bin/
+desktop/**/obj/

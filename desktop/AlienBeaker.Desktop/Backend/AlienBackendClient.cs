@@ -1,0 +1,335 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace AlienBeaker.Desktop.Backend;
+
+/// <summary>
+/// Strictly zero-network stdio JSON-RPC 2.0 host for the compiled zero-libc Alien daemon
+/// (`build/alien-beaker-desktopd`). All I2P SAMv3 networking, WASM sandboxing, AOSOPFS1 storage,
+/// and 100ms wasm32 compilation stay strictly inside the Alien child process.
+/// </summary>
+public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
+{
+    public const int MaxReplyLineBytes = 4 * 1024 * 1024; // 4 MiB safety cap per JSON-RPC frame
+
+    private readonly string _repoRoot;
+    private readonly string _daemonPath;
+    private readonly SemaphoreSlim _rpcLock = new(1, 1);
+    private readonly JsonSerializerOptions _jsonOpts = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private Process? _proc;
+    private int _nextId = 1;
+    private bool _disposed;
+
+    public AlienBackendClient(string repoRoot, string? daemonPath = null)
+    {
+        _repoRoot = Path.GetFullPath(repoRoot);
+        _daemonPath = daemonPath ?? Path.Combine(_repoRoot, "build", "alien-beaker-desktopd");
+    }
+
+    public bool IsRunning => _proc is { HasExited: false };
+
+    public void Start()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (IsRunning) return;
+
+        if (!File.Exists(_daemonPath))
+        {
+            throw new FileNotFoundException(
+                $"Alien desktop daemon not found at '{_daemonPath}'. Run `make desktop-daemon` first.",
+                _daemonPath);
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = _daemonPath,
+            WorkingDirectory = _repoRoot,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        psi.ArgumentList.Add("--call");
+        psi.ArgumentList.Add("xa-cli-main");
+
+        _proc = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to start alien-beaker-desktopd process.");
+
+        // Drain stderr asynchronously so the child process can never block on stderr pipe full.
+        _proc.BeginErrorReadLine();
+    }
+
+    public async Task<BackendRpcResponse> CallAsync(
+        string method,
+        object? parameters = null,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!IsRunning)
+        {
+            Start();
+        }
+
+        await _rpcLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var proc = _proc ?? throw new InvalidOperationException("Backend process is not running.");
+            if (proc.HasExited)
+            {
+                throw new InvalidOperationException($"Backend daemon exited unexpectedly (code {proc.ExitCode}).");
+            }
+
+            var reqId = Interlocked.Increment(ref _nextId);
+            var payload = new Dictionary<string, object?>
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = reqId,
+                ["method"] = method,
+                ["params"] = parameters ?? new Dictionary<string, object?>(),
+            };
+            var line = JsonSerializer.Serialize(payload);
+
+            await proc.StandardInput.WriteLineAsync(line.AsMemory(), ct).ConfigureAwait(false);
+            await proc.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+
+            // Read non-blank JSON-RPC response line with hard memory cap.
+            while (true)
+            {
+                var replyLine = await ReadBoundedLineAsync(proc.StandardOutput, MaxReplyLineBytes, ct)
+                    .ConfigureAwait(false);
+                if (replyLine is null)
+                {
+                    throw new IOException("EOF reading JSON-RPC reply from alien-beaker-desktopd.");
+                }
+                if (string.IsNullOrWhiteSpace(replyLine))
+                {
+                    continue;
+                }
+
+                using var doc = JsonDocument.Parse(replyLine);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.Object)
+                {
+                    var code = errEl.TryGetProperty("code", out var cEl) && cEl.TryGetInt32(out var c) ? c : -32000;
+                    var msg = errEl.TryGetProperty("message", out var mEl) ? mEl.GetString() ?? "Unknown RPC error" : "Unknown RPC error";
+                    return new BackendRpcResponse(false, null, code, msg);
+                }
+                if (root.TryGetProperty("result", out var resEl))
+                {
+                    return new BackendRpcResponse(true, resEl.Clone(), 0, string.Empty);
+                }
+
+                return new BackendRpcResponse(false, null, -32603, "Malformed JSON-RPC frame (missing result/error).");
+            }
+        }
+        finally
+        {
+            _rpcLock.Release();
+        }
+    }
+
+    public async Task<DriveListPayload> ListDrivesAsync(CancellationToken ct = default)
+    {
+        var resp = await CallAsync("desktop/list_drives", null, ct).ConfigureAwait(false);
+        return DeserializeResult<DriveListPayload>(resp);
+    }
+
+    public async Task<I2pStatusPayload> GetI2pStatusAsync(CancellationToken ct = default)
+    {
+        var resp = await CallAsync("desktop/i2p_status", null, ct).ConfigureAwait(false);
+        return DeserializeResult<I2pStatusPayload>(resp);
+    }
+
+    public async Task<TabSnapshotPayload> OpenDriveAsync(string driveAddr, string eventInput = "desktop-open", CancellationToken ct = default)
+    {
+        var resp = await CallAsync("desktop/open_drive", new { drive_addr = driveAddr, event_input = eventInput }, ct)
+            .ConfigureAwait(false);
+        return DeserializeResult<TabSnapshotPayload>(resp);
+    }
+
+    public async Task<TabSnapshotPayload> ForkDriveAsync(string srcAddr, string newName, string keySeed = "", string eventInput = "desktop-fork", CancellationToken ct = default)
+    {
+        var resp = await CallAsync("desktop/fork_drive", new
+        {
+            src_addr = srcAddr,
+            new_name = newName,
+            key_seed = keySeed,
+            event_input = eventInput,
+        }, ct).ConfigureAwait(false);
+        return DeserializeResult<TabSnapshotPayload>(resp);
+    }
+
+    public async Task<TabSnapshotPayload> PromptMutateAsync(string driveAddr, string prompt, string eventInput = "desktop-vibe", CancellationToken ct = default)
+    {
+        var resp = await CallAsync("desktop/prompt_mutate", new
+        {
+            drive_addr = driveAddr,
+            prompt,
+            event_input = eventInput,
+        }, ct).ConfigureAwait(false);
+        return DeserializeResult<TabSnapshotPayload>(resp);
+    }
+
+    public async Task<TabSnapshotPayload> HotReloadAsync(string driveAddr, string newAln, string eventInput = "desktop-edit", CancellationToken ct = default)
+    {
+        var resp = await CallAsync("desktop/hot_reload", new
+        {
+            drive_addr = driveAddr,
+            new_aln = newAln,
+            event_input = eventInput,
+        }, ct).ConfigureAwait(false);
+        return DeserializeResult<TabSnapshotPayload>(resp);
+    }
+
+    private T DeserializeResult<T>(BackendRpcResponse resp)
+    {
+        if (!resp.Ok || resp.Result is null)
+        {
+            throw new BackendRpcException(resp.ErrorCode, resp.ErrorMessage);
+        }
+        return resp.Result.Value.Deserialize<T>(_jsonOpts)
+            ?? throw new InvalidOperationException($"Failed to deserialize {typeof(T).Name}.");
+    }
+
+    private static async Task<string?> ReadBoundedLineAsync(StreamReader reader, int maxBytes, CancellationToken ct)
+    {
+        var sb = new StringBuilder(256);
+        var buf = new char[1];
+        while (true)
+        {
+            var n = await reader.ReadAsync(buf.AsMemory(0, 1), ct).ConfigureAwait(false);
+            if (n == 0)
+            {
+                return sb.Length > 0 ? sb.ToString() : null;
+            }
+            var ch = buf[0];
+            if (ch == '\n')
+            {
+                return sb.ToString();
+            }
+            if (ch == '\r')
+            {
+                continue;
+            }
+            if (sb.Length >= maxBytes)
+            {
+                throw new InvalidDataException($"JSON-RPC reply exceeded {maxBytes} byte safety limit.");
+            }
+            sb.Append(ch);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        StopProcess();
+        _rpcLock.Dispose();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return ValueTask.CompletedTask;
+    }
+
+    private void StopProcess()
+    {
+        var proc = _proc;
+        _proc = null;
+        if (proc is null) return;
+        try
+        {
+            if (!proc.HasExited)
+            {
+                try { proc.StandardInput.Close(); } catch { /* ignore */ }
+                if (!proc.WaitForExit(500))
+                {
+                    proc.Kill(entireProcessTree: true);
+                    proc.WaitForExit(1000);
+                }
+            }
+        }
+        catch
+        {
+            // Ignore shutdown races
+        }
+        finally
+        {
+            proc.Dispose();
+        }
+    }
+}
+
+public sealed record BackendRpcResponse(bool Ok, JsonElement? Result, int ErrorCode, string ErrorMessage);
+
+public sealed class BackendRpcException(int code, string message) : Exception(message)
+{
+    public int Code { get; } = code;
+}
+
+public sealed class DriveListPayload
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("active_addr")] public string ActiveAddr { get; set; } = string.Empty;
+    [JsonPropertyName("drives")] public List<DriveSummary> Drives { get; set; } = new();
+}
+
+public sealed class DriveSummary
+{
+    [JsonPropertyName("drive_addr")] public string DriveAddr { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("version")] public string Version { get; set; } = string.Empty;
+    [JsonPropertyName("gen")] public int Gen { get; set; }
+    [JsonPropertyName("parent_addr")] public string ParentAddr { get; set; } = string.Empty;
+    [JsonPropertyName("content_root")] public string ContentRoot { get; set; } = string.Empty;
+    [JsonPropertyName("caps_mask")] public long CapsMask { get; set; }
+    [JsonPropertyName("writable")] public bool Writable { get; set; }
+}
+
+public sealed class I2pStatusPayload
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("sam_host")] public string SamHost { get; set; } = "127.0.0.1";
+    [JsonPropertyName("sam_port")] public int SamPort { get; set; } = 7656;
+    [JsonPropertyName("sam_reachable")] public bool SamReachable { get; set; }
+    [JsonPropertyName("clearnet_policy")] public string ClearnetPolicy { get; set; } = "DENIED";
+}
+
+public sealed class TabSnapshotPayload
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("drive_addr")] public string DriveAddr { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("version")] public string Version { get; set; } = string.Empty;
+    [JsonPropertyName("gen")] public int Gen { get; set; }
+    [JsonPropertyName("parent_addr")] public string ParentAddr { get; set; } = string.Empty;
+    [JsonPropertyName("content_root")] public string ContentRoot { get; set; } = string.Empty;
+    [JsonPropertyName("caps_mask")] public long CapsMask { get; set; }
+    [JsonPropertyName("writable")] public bool Writable { get; set; }
+    [JsonPropertyName("aml")] public string Aml { get; set; } = string.Empty;
+    [JsonPropertyName("app_aln")] public string AppAln { get; set; } = string.Empty;
+    [JsonPropertyName("wasm_bytes")] public int WasmBytes { get; set; }
+    [JsonPropertyName("fuel_used")] public long FuelUsed { get; set; }
+    [JsonPropertyName("compile_ms")] public long CompileMs { get; set; }
+    [JsonPropertyName("png_bytes")] public int PngBytes { get; set; }
+    [JsonPropertyName("png_b64")] public string PngB64 { get; set; } = string.Empty;
+    [JsonPropertyName("kv_count")] public int KvCount { get; set; }
+    [JsonPropertyName("outbox_count")] public int OutboxCount { get; set; }
+    [JsonPropertyName("seeded_dir")] public string SeededDir { get; set; } = string.Empty;
+    [JsonPropertyName("template")] public string Template { get; set; } = string.Empty;
+    [JsonPropertyName("used_lora")] public bool UsedLora { get; set; }
+    [JsonPropertyName("lora_addr")] public string LoraAddr { get; set; } = string.Empty;
+    [JsonPropertyName("stage")] public string Stage { get; set; } = string.Empty;
+    [JsonPropertyName("diagnostics")] public string Diagnostics { get; set; } = string.Empty;
+}

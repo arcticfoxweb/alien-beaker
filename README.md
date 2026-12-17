@@ -1,0 +1,16 @@
+# Alien-Beaker
+
+A Beaker-Browser-style decentralized P2P WASM app-net built natively in **Alien** (`alienlang/alien`) over an embedded **I2P** (`i2pd` SAMv3) router, with a built-in **MCP "60ms Vibe-Compiler"** that lets an LLM inspect, fork, mutate, compile to `wasm32`, sandbox-verify, hot-reload, and re-seed `.i2p` apps live.
+
+## Core Design
+- **Transport:** Embedded `i2pd` sidecar (`127.0.0.1:7656` SAMv3) driven by a pure-Alien TCP client (`lib/acr_net.aln`). No custom I2P crypto rewrite. Zero clearnet fallback.
+- **App Format:** Forkable content-addressed Beaker drives (`manifest.json`, `app.aln`, `app.wasm`, `ui.aml`) addressed by `.b32.i2p` pubkey + SHA-256 root.
+- **Sandbox & Renderer:** Pure-Alien `lib/browser/` AML renderer + `lib/browser/wasm_plugin.aln` zero-ambient-authority WASM runner exposing only 3 gated host capabilities (`ui_patch_aml`, `drive_kv_rw`, `i2p_msg`).
+- **MCP Vibe-Compiler:** Pure-Alien JSON-RPC MCP server (`lib/jsonrpc.aln`) exposing `inspect_drive`, `fork_drive`, `compile_verify`, and `hot_reload_and_seed`.
+- **v0.2 Offline Single-Binary AI:** Native GGUF / LoRA streaming via `lib/ml_mobile/gguf_stream.aln` with Colab-trained 7B Alien-WASM specialist LoRAs seeded over I2P.
+
+## Quickstart
+```bash
+make bootstrap   # shallow-clone pinned alienlang/alien and build native compiler
+make verify      # compile hello_drive to wasm32 and run AlienBrowser/wasm_plugin gates
+```

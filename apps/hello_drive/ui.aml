@@ -1,0 +1,11 @@
+(aml 1
+  (head
+    (title "Alien-Beaker Hello Drive")
+    (caps none)
+    (theme
+      (style page (bg #0d1117) (fg #e6edf3) (pad 12px))))
+  (view
+    (page :style page
+      (h1 "Alien-Beaker v0.1")
+      (p "Fork-by-Prompt I2P Decentralized WASM App-Net")
+      (btn "Fork & Mutate"))))

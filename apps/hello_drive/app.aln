@@ -1,0 +1,24 @@
+;;; apps/hello_drive/app.aln -- Alien-Beaker v0.1 sample zero-import Wasm32 decentralized app
+;;; Compiles to wasm32-web with zero ambient imports; runs inside browser.wasm_plugin sandbox.
+
+(def app-add ((a i64) (b i64)) -> i64
+  (fx+ a b))
+
+(def app-render ((in-ptr any) (in-len i64) (out-buf any) (out-cap i64)) -> i64 !ffi
+  (cond
+    ((or (fx< in-len 0) (fx< out-cap 0) (fx> in-len 65536) (ffi-ptr-null? in-ptr) (ffi-ptr-null? out-buf)) -1)
+    (t
+     (let* ((msg (ffi-read-str in-ptr in-len))
+            (aml (cat "(aml 1 (head (title \"Alien-Beaker Live\") (caps none)) "
+                      "(view (page (h1 \"Alien-Beaker WASM\") (p \"Input: " msg "\"))))"))
+            (n (len aml)))
+       (if (fx> n out-cap)
+         -1
+         (progn
+           (ffi-write-bytes out-buf out-cap aml)
+           n))))))
+
+(export-c "add_i32" app-add ((a i32) (b i32)) -> i32)
+(export-c "render_aml" app-render ((in-ptr c-ptr) (in-len i32) (out-buf c-ptr) (out-cap i32)) -> i32)
+
+(def main () -> i64 0)

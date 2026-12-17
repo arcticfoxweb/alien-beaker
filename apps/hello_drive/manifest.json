@@ -1,0 +1,10 @@
+{
+  "schema": "alien-beaker-drive/v0.1",
+  "name": "hello_drive",
+  "version": "0.1.0",
+  "entry_aln": "app.aln",
+  "entry_wasm": "app.wasm",
+  "entry_aml": "ui.aml",
+  "caps": ["CAP_WASM"],
+  "parent_drive": null
+}

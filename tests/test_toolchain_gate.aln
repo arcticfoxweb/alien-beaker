@@ -1,0 +1,92 @@
+;;; tests/test_toolchain_gate.aln -- AB-T1 Gate:
+;;;   1. Verify Alien-compiled hello_drive.wasm (--target wasm32-web --wasm-embedded) has ZERO ambient host imports.
+;;;   2. Run add_i32(19, 23) == 42 AND render_aml("hello-i2p") inside Alien's fuel-metered pure-Alien Wasm VM.
+;;;   3. Feed the dynamic AML returned from inside the Wasm sandbox straight into AlienBrowser BrowserShell -> PNG!
+
+(import result :as res)
+(import wasm :as w)
+(import browser.limits :as lim)
+(import browser.net_cache :as nc)
+(import browser.sec_validate :as sv)
+(import browser.browser_shell :as sh)
+(import browser.wasm_plugin :as wp)
+
+(def- (unw a) ((r (res/Result a str))) -> a
+  (match r ((res/Ok v) v) ((res/Err e) (error e))))
+
+(def- unw-i64 ((x (? i64))) -> i64
+  (if (null x) -999999 x))
+
+(def- fail ((msg str)) -> i64 !io
+  (progn (print (cat "[FAIL] test_toolchain_gate: " msg "\n")) 1))
+
+(def- sandbox-config ((lims lim/BrowserLimits)) -> w/WasmConfig
+  (let ((l (lim/browser-clamp-limits lims)))
+    (w/wasmconfig-with-max-table
+      (w/wasmconfig-with-fuel
+        (w/wasmconfig-with-max-slots
+          (w/wasmconfig-with-max-depth
+            (w/wasmconfig-with-max-pages (w/wasm-default-config) 64)
+            64)
+          8192)
+        (lim/browserlimits-max-vm-fuel l))
+      4096)))
+
+(def xa-cli-main () -> i64 (!io !fs-ro)
+  (let* ((wasm-bytes (read-file "build/hello_drive.wasm"))
+         (ui-aml (read-file "apps/hello_drive/ui.aml"))
+         (lims (lim/browser-default-limits))
+         (apol (sv/audit-default-policy))
+         (cfg (sandbox-config lims))
+         ;; Gate 1: CAP_WASM bit enforcement via browser.wasm_plugin
+         (cap-denied-ok (not (wp/wasm-plugin-allowed? 0)))
+         (cap-allow-ok (wp/wasm-plugin-allowed? (nc/CAP-WASM)))
+         ;; Gate 2: Decode + verify ZERO host imports + validate + instantiate Alien-compiled wasm32 module
+         (m0 (unw (w/wasm-decode-with cfg wasm-bytes)))
+         (zero-imports-ok (null (w/wasm-import-names m0)))
+         (mc (unw (w/wasm-validate m0)))
+         (exps (w/wasm-export-names mc))
+         (inst0 (unw (w/wasm-instantiate mc (map))))
+         (fuel0 (w/wasmconfig-fuel cfg))
+         ;; Gate 3: Call add_i32(19, 23) == 42
+         (out-add (unw (w/wasm-invoke-fuel inst0 "add_i32" (list (w/wasm-i32 19) (w/wasm-i32 23)) fuel0)))
+         (add-val (unw-i64 (w/wasm-val-i64 (car (w/wasmoutcome-vals out-add)))))
+         (add-fuel (fx- fuel0 (w/wasmoutcome-fuel out-add)))
+         (inst1 (w/wasmoutcome-inst out-add))
+         ;; Gate 4: Allocate guest buffers inside Wasm linear memory (or tail scratch page) & call render_aml("hello-i2p")
+         (mem1 (w/wasm-memory-size inst1))
+         (in-off (fx- mem1 8192))
+         (out-off (fx- mem1 4096))
+         (in-str "hello-i2p")
+         (inst2 (unw (w/wasm-memory-write inst1 in-off in-str)))
+         (out-ren (unw (w/wasm-invoke-fuel inst2 "render_aml"
+                         (list (w/wasm-i32 in-off) (w/wasm-i32 (len in-str))
+                               (w/wasm-i32 out-off) (w/wasm-i32 4096))
+                         fuel0)))
+         (out-len (unw-i64 (w/wasm-val-i64 (car (w/wasmoutcome-vals out-ren)))))
+         (ren-fuel (fx- fuel0 (w/wasmoutcome-fuel out-ren)))
+         (inst3 (w/wasmoutcome-inst out-ren))
+         (dyn-aml (if (fx> out-len 0) (unw (w/wasm-memory-read inst3 out-off out-len)) ""))
+         ;; Gate 5: Render BOTH static ui.aml AND dynamic WASM-generated AML inside AlienBrowser BrowserShell -> PNG
+         (s0 (sh/shell-new 640 360 t apol))
+         (s1 (unw (sh/shell-step s0 (sh/EvNavigateAml "https://hello.alien.dev/" ui-aml "" 1000))))
+         (png-static (unw (sh/shell-render-png s1)))
+         (s2 (unw (sh/shell-step (sh/shell-new 640 360 t apol)
+                    (sh/EvNavigateAml "https://wasm-dyn.alien.dev/" dyn-aml "" 1001))))
+         (png-dyn (unw (sh/shell-render-png s2))))
+    (cond
+      ((not (and cap-denied-ok cap-allow-ok)) (fail "CAP_WASM capability check failed"))
+      ((not zero-imports-ok) (fail "compiled hello_drive.wasm requested ambient host imports"))
+      ((not (fx= add-val 42)) (fail (cat "add_i32(19, 23) returned " (str add-val))))
+      ((or (fx<= out-len 0) (< (string-find dyn-aml "Input: hello-i2p" 0) 0))
+       (fail (cat "render_aml returned bad AML len=" (str out-len) " body=" dyn-aml)))
+      ((or (fx< (len png-static) 200) (not (fx= (byte png-static 0) 137)) (not (fx= (byte png-static 1) 80)))
+       (fail "static ui.aml failed BrowserShell PNG render"))
+      ((or (fx< (len png-dyn) 200) (not (fx= (byte png-dyn 0) 137)) (not (fx= (byte png-dyn 1) 80)))
+       (fail "dynamic WASM-emitted AML failed BrowserShell PNG render"))
+      (t
+       (print (cat "[PASS] AB-T1 E2E: hello_drive.wasm (" (str (len wasm-bytes)) " B, 0 imports, mem=" (str mem1) " B, exports=" (str (len exps)) ") | "
+                   "add_i32(19,23)=" (str add-val) " (fuel=" (str add-fuel) ") | "
+                   "render_aml->AML (" (str out-len) " B, fuel=" (str ren-fuel) ") -> "
+                   "AlienBrowser PNG (" (str (len png-dyn)) " B)\n"))
+       0))))

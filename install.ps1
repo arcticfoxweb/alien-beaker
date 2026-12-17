@@ -99,7 +99,7 @@ start "" "$InstallDir\AlienBrowser.exe" %*
     Set-Content -Path (Join-Path $ShimDir "alien-browser-mcp.cmd") -Encoding ASCII -Value @"
 @echo off
 pushd "$InstallDir"
-"$InstallDir\alien-browser-mcp.exe" --call xa-cli-main %*
+"$InstallDir\alien-browser-mcp.exe" %*
 popd
 "@
 

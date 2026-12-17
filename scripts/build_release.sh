@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SIGN_KEY="${ALIEN_RELEASE_KEY:-$HOME/.config/alien-beaker/release_ed25519}"
-VERSION="${ALIEN_RELEASE_VERSION:-0.2.1}"
+VERSION="${ALIEN_RELEASE_VERSION:-0.2.2}"
 OUT_DIR="$ROOT/build/release"
 WINLINK="$ROOT/vendor/winlink"
 LLD_LINK="$WINLINK/usr/bin/lld-link-18"
@@ -71,18 +71,21 @@ tar -czf "$OUT_DIR/alien-browser-linux-x64.tar.gz" -C "$STAGE_LNX" .
 echo "[3/5] Cross-compiling & linking native Windows x64 PE32+ daemons locally..."
 export LD_LIBRARY_PATH="$WINLINK/usr/lib/x86_64-linux-gnu:$WINLINK/usr/lib/llvm-18/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
+clang-18 --target=x86_64-pc-windows-msvc -O2 -fno-stack-protector -mno-stack-arg-probe \
+  -c scripts/win64_entry.c -o "$OUT_DIR/win64_entry.obj"
+
 nice -n 10 ./vendor/alien/build/alien --target win64 --lib-dir build/lib -O1 \
   --file src/desktop_cli.aln --out-obj "$OUT_DIR/desktopd.win64.obj"
 nice -n 10 ./vendor/alien/build/alien --target win64 --lib-dir build/lib -O1 \
   --file src/mcp_cli.aln --out-obj "$OUT_DIR/mcp.win64.obj"
 
-"$LLD_LINK" /nologo /subsystem:console /entry:main /out:"$OUT_DIR/alien-browser-desktopd.exe" \
-  "$OUT_DIR/desktopd.win64.obj" \
-  "$MLIB/libkernel32.a" "$MLIB/libws2_32.a" "$MLIB/libbcrypt.a" "$MLIB/libmsvcrt.a"
+"$LLD_LINK" /nologo /subsystem:console /entry:_alien_win_entry /out:"$OUT_DIR/alien-browser-desktopd.exe" \
+  "$OUT_DIR/win64_entry.obj" "$OUT_DIR/desktopd.win64.obj" \
+  "$MLIB/libkernel32.a" "$MLIB/libws2_32.a" "$MLIB/libbcrypt.a"
 
-"$LLD_LINK" /nologo /subsystem:console /entry:main /out:"$OUT_DIR/alien-browser-mcp.exe" \
-  "$OUT_DIR/mcp.win64.obj" \
-  "$MLIB/libkernel32.a" "$MLIB/libws2_32.a" "$MLIB/libbcrypt.a" "$MLIB/libmsvcrt.a"
+"$LLD_LINK" /nologo /subsystem:console /entry:_alien_win_entry /out:"$OUT_DIR/alien-browser-mcp.exe" \
+  "$OUT_DIR/win64_entry.obj" "$OUT_DIR/mcp.win64.obj" \
+  "$MLIB/libkernel32.a" "$MLIB/libws2_32.a" "$MLIB/libbcrypt.a"
 
 file "$OUT_DIR/alien-browser-desktopd.exe" "$OUT_DIR/alien-browser-mcp.exe"
 
@@ -113,7 +116,7 @@ EOF
 cat > "$STAGE_WIN/shims/alien-browser-mcp.cmd" <<'EOF'
 @echo off
 pushd "%~dp0.."
-"%~dp0..\alien-browser-mcp.exe" --call xa-cli-main %*
+"%~dp0..\alien-browser-mcp.exe" %*
 popd
 EOF
 
@@ -124,8 +127,69 @@ if errorlevel 1 (
   echo [ERR] Live .aln -^> .wasm compilation on Windows requires WSL2 (run: wsl --install). 1>&2
   exit /b 1
 )
-wsl ./bin/alien-linux %*
+wsl -- ./bin/alien-linux %*
 EOF
+
+# Live Wine64 execution smoke test on the staged Windows bundle before zipping/packaging MSI!
+if command -v podman >/dev/null 2>&1 && podman image exists localhost/alien-wine:latest 2>/dev/null; then
+  echo "[4a/5] Running LIVE Wine64 E2E smoke test on staged Windows x64 daemons..."
+  python3 - "$STAGE_WIN" <<'PY'
+import base64, json, shutil, subprocess, sys
+from pathlib import Path
+
+stage = Path(sys.argv[1]).resolve()
+wasm_b64 = base64.b64encode((stage / "build/hello_drive.wasm").read_bytes()).decode("ascii")
+aln_src = (stage / "apps/hello_drive/app.aln").read_text()
+
+proc = subprocess.Popen(
+    ["podman", "run", "--rm", "-i", "-v", f"{stage}:/app:Z", "-w", "/app",
+     "localhost/alien-wine:latest", "wine64", "/app/alien-browser-desktopd.exe"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+)
+
+def rpc(req_id, method, params=None):
+    frame = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}) + "\n"
+    proc.stdin.write(frame)
+    proc.stdin.flush()
+    while True:
+        line = proc.stdout.readline()
+        if not line:
+            raise RuntimeError(f"Win64 EOF on {method}: {proc.stderr.read()!r}")
+        line = line.strip()
+        if line:
+            return json.loads(line)
+
+r1 = rpc(1, "desktop/i2p_status")
+assert r1["result"]["ok"] is True and r1["result"]["clearnet_policy"] == "DENIED"
+r2 = rpc(2, "desktop/list_drives")
+seed_addr = r2["result"]["drives"][0]["drive_addr"]
+assert r2["result"]["drives"][0]["name"] == "welcome"
+r3 = rpc(3, "desktop/open_drive", {"drive_addr": seed_addr, "event_input": "win64-release-smoke"})
+assert r3["result"]["ok"] is True and r3["result"]["png_b64"].startswith("iVBOR")
+r4 = rpc(4, "desktop/fork_drive", {"src_addr": seed_addr, "new_name": "win_smoke", "key_seed": "win-rel-seed"})
+fork_addr = r4["result"]["drive_addr"]
+r5 = rpc(5, "desktop/synthesize_prompt", {"drive_addr": fork_addr, "prompt": "dark encrypted i2p chat"})
+assert r5["result"]["ok"] is True and r5["result"]["used_lora"] is True
+r6 = rpc(6, "desktop/apply_compiled_wasm", {
+    "drive_addr": fork_addr, "new_version": "0.2.2", "new_aln": aln_src,
+    "wasm_b64": wasm_b64, "compile_ms": 12, "event_input": "win64-apply-smoke"
+})
+assert r6["result"]["ok"] is True and r6["result"]["gen"] == 2 and r6["result"]["png_b64"].startswith("iVBOR")
+proc.stdin.close()
+assert proc.wait(timeout=10) == 0
+
+mcp = subprocess.run(
+    ["podman", "run", "--rm", "-i", "-v", f"{stage}:/app:Z", "-w", "/app",
+     "localhost/alien-wine:latest", "wine64", "/app/alien-browser-mcp.exe"],
+    input='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n',
+    capture_output=True, text=True, timeout=20
+)
+assert mcp.returncode == 0 and "alien-browser-mcp" in mcp.stdout and "hot_reload_and_seed" in mcp.stdout
+# Clean up smoke-test drive writes before packaging the zip/MSI
+shutil.rmtree(stage / "build" / "drives", ignore_errors=True)
+print(f"[PASS] Standalone Windows x64 release bundle LIVE Wine64 smoke test OK (seed={seed_addr})")
+PY
+fi
 
 python3 - "$STAGE_WIN" "$OUT_DIR/alien-browser-win-x64.zip" <<'PY'
 import sys, zipfile
@@ -153,6 +217,7 @@ echo "[5/5] Generating SHA256SUMS.txt & signing with Ed25519 release key..."
   TARGETS="alien-browser-linux-x64.tar.gz alien-browser-win-x64.zip"
   if [ -f "$MSI_NAME" ]; then TARGETS="$TARGETS $MSI_NAME"; fi
   sha256sum $TARGETS > SHA256SUMS.txt
+  rm -f SHA256SUMS.txt.sig
   ssh-keygen -Y sign -f "$SIGN_KEY" -n alien-beaker-release SHA256SUMS.txt
   ssh-keygen -Y verify -f "$ROOT/RELEASE_SIGNING_KEY.pub" -I release@alien-beaker -n alien-beaker-release -s SHA256SUMS.txt.sig < SHA256SUMS.txt
   cp "$ROOT/RELEASE_SIGNING_KEY.pub" "$OUT_DIR/RELEASE_SIGNING_KEY.pub"

@@ -18,6 +18,9 @@ bootstrap:
 	if [ "$$cur" != "$$pin" ]; then \
 		git fetch --depth 1 origin "$$pin" && git checkout "$$pin"; \
 	fi; \
+	if [ -f ../../patches/alien-win64-stat.patch ] && git apply --check ../../patches/alien-win64-stat.patch 2>/dev/null; then \
+		git apply ../../patches/alien-win64-stat.patch; \
+	fi; \
 	mkdir -p build; \
 	if [ ! -x build/alien-compiler ]; then \
 		s0d=$$(mktemp -d build/.stage0.XXXXXX); \
@@ -25,6 +28,7 @@ bootstrap:
 		nice -n 10 gcc -O2 -std=c11 -Wall -Wextra -o "$$s0d/stage0_vm" tools/bootstrap/stage0_vm.c -lm; \
 		nice -n 10 "$$s0d/stage0_vm" --bootstrap src/xa_compiler_all.aln build/alien-compiler; \
 	fi; \
+	nice -n 10 make assemble build/alien-compiler; \
 	nice -n 10 make NO_CACHE=1 COMPILER=build/alien-compiler build/alien build/alien-run
 
 lib-overlay:

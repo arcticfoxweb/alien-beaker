@@ -17,6 +17,8 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
     private readonly string _repoRoot;
     private readonly string _daemonPath;
     private readonly SemaphoreSlim _rpcLock = new(1, 1);
+    private readonly object _stderrLock = new();
+    private readonly Queue<string> _stderrLines = new();
     private readonly JsonSerializerOptions _jsonOpts = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -24,6 +26,7 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
 
     private Process? _proc;
     private int _nextId = 1;
+    private int _winCompileSeq = 1;
     private bool _disposed;
 
     public AlienBackendClient(string repoRoot, string? daemonPath = null)
@@ -76,14 +79,42 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
-        psi.ArgumentList.Add("--call");
-        psi.ArgumentList.Add("xa-cli-main");
+        if (!OperatingSystem.IsWindows())
+        {
+            psi.ArgumentList.Add("--call");
+            psi.ArgumentList.Add("xa-cli-main");
+        }
+
+        lock (_stderrLock) { _stderrLines.Clear(); }
 
         _proc = Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start alien-beaker-desktopd process.");
+            ?? throw new InvalidOperationException("Failed to start alien-browser-desktopd process.");
 
-        // Drain stderr asynchronously so the child process can never block on stderr pipe full.
+        _proc.StandardInput.NewLine = "\n";
+        _proc.ErrorDataReceived += (_, e) =>
+        {
+            if (string.IsNullOrEmpty(e.Data)) return;
+            lock (_stderrLock)
+            {
+                if (_stderrLines.Count >= 24) _stderrLines.Dequeue();
+                _stderrLines.Enqueue(e.Data);
+            }
+        };
+
+        // Drain stderr asynchronously so the child process can never block and crash details are preserved.
         _proc.BeginErrorReadLine();
+    }
+
+    private string FormatDaemonCrash(Process proc, string context)
+    {
+        try { proc.WaitForExit(250); } catch { /* ignore */ }
+        var code = proc.HasExited ? proc.ExitCode.ToString() : "running";
+        string stderrText;
+        lock (_stderrLock)
+        {
+            stderrText = _stderrLines.Count > 0 ? string.Join(" | ", _stderrLines) : "(no stderr)";
+        }
+        return $"{context} (daemon={Path.GetFileName(_daemonPath)}, exit={code}, stderr={stderrText})";
     }
 
     public async Task<BackendRpcResponse> CallAsync(
@@ -103,7 +134,7 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
             var proc = _proc ?? throw new InvalidOperationException("Backend process is not running.");
             if (proc.HasExited)
             {
-                throw new InvalidOperationException($"Backend daemon exited unexpectedly (code {proc.ExitCode}).");
+                throw new InvalidOperationException(FormatDaemonCrash(proc, "Backend daemon exited unexpectedly"));
             }
 
             var reqId = Interlocked.Increment(ref _nextId);
@@ -116,8 +147,15 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
             };
             var line = JsonSerializer.Serialize(payload);
 
-            await proc.StandardInput.WriteLineAsync(line.AsMemory(), ct).ConfigureAwait(false);
-            await proc.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await proc.StandardInput.WriteLineAsync(line.AsMemory(), ct).ConfigureAwait(false);
+                await proc.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+            }
+            catch (IOException ex)
+            {
+                throw new IOException(FormatDaemonCrash(proc, $"Pipe write failed ({ex.Message})"), ex);
+            }
 
             // Read non-blank JSON-RPC response line with hard memory cap.
             while (true)
@@ -126,7 +164,7 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
                     .ConfigureAwait(false);
                 if (replyLine is null)
                 {
-                    throw new IOException("EOF reading JSON-RPC reply from alien-beaker-desktopd.");
+                    throw new IOException(FormatDaemonCrash(proc, "EOF reading JSON-RPC reply from alien-browser-desktopd"));
                 }
                 if (string.IsNullOrWhiteSpace(replyLine))
                 {
@@ -188,6 +226,21 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
 
     public async Task<TabSnapshotPayload> PromptMutateAsync(string driveAddr, string prompt, string eventInput = "desktop-vibe", CancellationToken ct = default)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            var synResp = await CallAsync("desktop/synthesize_prompt", new
+            {
+                drive_addr = driveAddr,
+                prompt,
+            }, ct).ConfigureAwait(false);
+            var syn = DeserializeResult<SynthesizePromptPayload>(synResp);
+            var snap = await HotReloadWindowsAsync(driveAddr, syn.AppAln, "0.2.0-vibe", eventInput, ct).ConfigureAwait(false);
+            snap.Template = syn.Template;
+            snap.UsedLora = syn.UsedLora;
+            snap.LoraAddr = syn.LoraAddr;
+            return snap;
+        }
+
         var resp = await CallAsync("desktop/prompt_mutate", new
         {
             drive_addr = driveAddr,
@@ -199,6 +252,11 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
 
     public async Task<TabSnapshotPayload> HotReloadAsync(string driveAddr, string newAln, string eventInput = "desktop-edit", CancellationToken ct = default)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return await HotReloadWindowsAsync(driveAddr, newAln, "0.2.0-edit", eventInput, ct).ConfigureAwait(false);
+        }
+
         var resp = await CallAsync("desktop/hot_reload", new
         {
             drive_addr = driveAddr,
@@ -206,6 +264,104 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
             event_input = eventInput,
         }, ct).ConfigureAwait(false);
         return DeserializeResult<TabSnapshotPayload>(resp);
+    }
+
+    /// <summary>
+    /// Windows-native compile bridge: Alien's Win64 PAL currently stubs `posix_spawn`, so on Windows the
+    /// C# host invokes the bundled local `bin/alien-wasm.cmd` (WSL2) directly (`UseShellExecute = false`, zero network),
+    /// then feeds the resulting wasm32 bytes into `desktop/apply_compiled_wasm` inside `alien-browser-desktopd.exe`
+    /// for zero-import WASM sandbox verification, PNG rendering, and crash-atomic AOSOPFS1 persistence.
+    /// </summary>
+    private async Task<TabSnapshotPayload> HotReloadWindowsAsync(
+        string driveAddr,
+        string newAln,
+        string newVersion,
+        string eventInput,
+        CancellationToken ct)
+    {
+        var workDir = Path.Combine(_repoRoot, "build", "desktop_work");
+        Directory.CreateDirectory(workDir);
+        var seq = Interlocked.Increment(ref _winCompileSeq);
+        var srcRel = $"build/desktop_work/win_app_{seq}.aln";
+        var outRel = $"build/desktop_work/win_app_{seq}.wasm";
+        var srcAbs = Path.Combine(_repoRoot, "build", "desktop_work", $"win_app_{seq}.aln");
+        var outAbs = Path.Combine(_repoRoot, "build", "desktop_work", $"win_app_{seq}.wasm");
+        await File.WriteAllTextAsync(srcAbs, newAln, new UTF8Encoding(false), ct).ConfigureAwait(false);
+
+        var cmdShim = Path.Combine(_repoRoot, "bin", "alien-wasm.cmd");
+        if (!File.Exists(cmdShim))
+        {
+            return new TabSnapshotPayload
+            {
+                Ok = false,
+                Stage = "compile",
+                Diagnostics = "Local wasm32 compiler shim `bin/alien-wasm.cmd` not found.",
+            };
+        }
+
+        var libAbs = Path.Combine(_repoRoot, "lib");
+        if (!Directory.Exists(libAbs) && !Directory.Exists(Path.Combine(_repoRoot, "build", "lib")))
+        {
+            Directory.CreateDirectory(libAbs);
+        }
+        var libRel = Directory.Exists(libAbs) ? "lib" : "build/lib";
+        var sw = Stopwatch.StartNew();
+        var psi = new ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            WorkingDirectory = _repoRoot,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("/c");
+        psi.ArgumentList.Add(cmdShim);
+        psi.ArgumentList.Add("--target");
+        psi.ArgumentList.Add("wasm32-web");
+        psi.ArgumentList.Add("-O1");
+        psi.ArgumentList.Add("--wasm-embedded");
+        psi.ArgumentList.Add("--strict-types");
+        psi.ArgumentList.Add("--lib-dir");
+        psi.ArgumentList.Add(libRel);
+        psi.ArgumentList.Add("--file");
+        psi.ArgumentList.Add(srcRel);
+        psi.ArgumentList.Add("--out-obj");
+        psi.ArgumentList.Add(outRel);
+
+        using var cproc = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to start bin/alien-wasm.cmd.");
+        var stdoutTask = cproc.StandardOutput.ReadToEndAsync(ct);
+        var stderrTask = cproc.StandardError.ReadToEndAsync(ct);
+        await cproc.WaitForExitAsync(ct).ConfigureAwait(false);
+        sw.Stop();
+
+        var stdErr = (await stderrTask.ConfigureAwait(false)).Trim();
+        var stdOut = (await stdoutTask.ConfigureAwait(false)).Trim();
+
+        if (cproc.ExitCode != 0 || !File.Exists(outAbs))
+        {
+            return new TabSnapshotPayload
+            {
+                Ok = false,
+                Stage = "compile",
+                CompileMs = sw.ElapsedMilliseconds,
+                Diagnostics = !string.IsNullOrEmpty(stdErr) ? stdErr : (!string.IsNullOrEmpty(stdOut) ? stdOut : $"wasm32 compile failed (rc={cproc.ExitCode})."),
+            };
+        }
+
+        var wasmBytes = await File.ReadAllBytesAsync(outAbs, ct).ConfigureAwait(false);
+        var wasmB64 = Convert.ToBase64String(wasmBytes);
+        var applyResp = await CallAsync("desktop/apply_compiled_wasm", new
+        {
+            drive_addr = driveAddr,
+            new_version = newVersion,
+            new_aln = newAln,
+            wasm_b64 = wasmB64,
+            compile_ms = sw.ElapsedMilliseconds,
+            event_input = eventInput,
+        }, ct).ConfigureAwait(false);
+        return DeserializeResult<TabSnapshotPayload>(applyResp);
     }
 
     public async Task<TabSnapshotPayload> SyncDiskDriveAsync(string driveAddr, string eventInput = "mcp-hot-reload", CancellationToken ct = default)
@@ -359,4 +515,14 @@ public sealed class TabSnapshotPayload
     [JsonPropertyName("lora_addr")] public string LoraAddr { get; set; } = string.Empty;
     [JsonPropertyName("stage")] public string Stage { get; set; } = string.Empty;
     [JsonPropertyName("diagnostics")] public string Diagnostics { get; set; } = string.Empty;
+}
+
+public sealed class SynthesizePromptPayload
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("drive_addr")] public string DriveAddr { get; set; } = string.Empty;
+    [JsonPropertyName("app_aln")] public string AppAln { get; set; } = string.Empty;
+    [JsonPropertyName("template")] public string Template { get; set; } = string.Empty;
+    [JsonPropertyName("used_lora")] public bool UsedLora { get; set; }
+    [JsonPropertyName("lora_addr")] public string LoraAddr { get; set; } = string.Empty;
 }

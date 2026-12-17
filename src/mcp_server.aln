@@ -326,7 +326,7 @@
                  ((equal meth "initialize")
                   (let ((init-res (map "protocolVersion" "2024-11-05"
                                        "capabilities" (map "tools" (map))
-                                       "serverInfo" (map "name" "alien-beaker-mcp" "version" "0.1.0"))))
+                                       "serverInfo" (map "name" "alien-browser-mcp" "version" "0.2.2"))))
                     (make-mcpstepres st (rpc/encode-result id init-res))))
                  ((equal meth "tools/list")
                   (make-mcpstepres st (rpc/encode-result id (tools-list-obj))))
@@ -340,15 +340,23 @@
                  (t
                   (make-mcpstepres st (rpc/encode-error id (rpc/err-method-not-found) (cat "method not found: " meth))))))))))))
 
+  ;; Strip trailing CR (`\r`) when stdin arrives with Windows CRLF line endings.
+  (def- mcp-strip-cr ((s str)) -> str
+    (let ((n (len s)))
+      (if (and (fx> n 0) (fx= (byte s (fx- n 1)) 13))
+        (sub s 0 (fx- n 1))
+        s)))
+
   ;; Live stdio MCP server loop: reads newline-delimited JSON-RPC 2.0 requests and writes replies to stdout!
   (def mcp-stdio-loop ((st McpState) (ts i64)) -> i64 (!io !fs !exec)
-    (let ((line (read-line)))
-      (if (null line)
+    (let ((raw-line (read-line)))
+      (if (null raw-line)
         0
-        (if (fx= (len line) 0)
-          (mcp-stdio-loop st ts)
-          (let ((sr (mcp-handle-line st line ts)))
-            (if (fx> (len (mcpstepres-reply sr)) 0)
-              (print (cat (mcpstepres-reply sr) "\n"))
-              nil)
-            (mcp-stdio-loop (mcpstepres-state sr) (fx+ ts 1))))))))
+        (let ((line (mcp-strip-cr raw-line)))
+          (if (fx= (len line) 0)
+            (mcp-stdio-loop st ts)
+            (let ((sr (mcp-handle-line st line ts)))
+              (if (fx> (len (mcpstepres-reply sr)) 0)
+                (print (cat (mcpstepres-reply sr) "\n"))
+                nil)
+              (mcp-stdio-loop (mcpstepres-state sr) (fx+ ts 1)))))))))

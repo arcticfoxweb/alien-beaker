@@ -22,6 +22,7 @@
   (import jsonrpc :as rpc)
   (import base64 :as b64)
   (import sh :as sh)
+  (import browser.limits :as lim)
   (import drive_schema :as ds)
   (import drive_store :as store)
   (import host_caps :as hc)
@@ -237,16 +238,90 @@
                   (res/Ok (cons dst1 obj1)))))))))))
 
   ;; 6. desktop/i2p_status -- non-blocking probe of loopback 127.0.0.1:<sam-port> (zero clearnet!).
-  (def- desktop-i2p-status ((dst DesktopState)) -> (map str any) (!io !exec)
+  ;;    On Windows/Wine (where `sys-getcwd` does not start with `/` and Win64 PAL stubs `posix_spawn`),
+  ;;    skip subprocess probing cleanly without touching `sh/exec-timed`.
+  (def- desktop-is-windows? () -> bool !fs-ro
+    (or (sh/dir-p "C:/Windows")
+        (sh/exists-p "alien-browser-desktopd.exe")
+        (not (sh/exists-p "/bin/sh"))))
+
+  (def- desktop-i2p-status ((dst DesktopState)) -> (map str any) (!io !fs-ro !exec)
     (let* ((port (desktopstate-sam-port dst))
-           (cmd (list "bash" "-c" (cat "timeout 0.25 bash -c 'exec 3<>/dev/tcp/127.0.0.1/" (str port) "' 2>/dev/null")))
-           (tr (sh/exec-timed cmd nil))
-           (rc (at tr 0)))
+           (reachable
+             (if (desktop-is-windows?)
+               nil
+               (let* ((cmd (list "bash" "-c" (cat "timeout 0.25 bash -c 'exec 3<>/dev/tcp/127.0.0.1/" (str port) "' 2>/dev/null")))
+                      (tr (sh/exec-timed cmd nil)))
+                 (fx= (at tr 0) 0)))))
       (map "ok" (json/json-true)
            "sam_host" "127.0.0.1"
            "sam_port" port
-           "sam_reachable" (bool-json (fx= rc 0))
+           "sam_reachable" (bool-json reachable)
            "clearnet_policy" "DENIED")))
+
+  ;; 6b. desktop/synthesize_prompt(drive_addr, prompt) -- pure in-process Q8_0+LoRA synthesis (zero subprocesses).
+  (def- desktop-synthesize-prompt ((dst DesktopState) (addr str) (prompt str))
+      -> (res/Result (map str any) str)
+    (if (not (desktop-valid-b32? addr))
+      (res/Err (cat "ERR_CLEARNET_DENIED: synthesize_prompt target must be canonical .b32.i2p (got: " addr ")"))
+      (let* ((mst (desktopstate-mcp dst))
+             (br (mcp/mcpstate-browser mst)))
+        (match (store/drive-store-get (app/beakerbrowser-store br) addr)
+          ((res/Err e) (res/Err e))
+          ((res/Ok prev-b)
+           (let* ((app-name (ds/drivemanifest-name (ds/drivebundle-manifest prev-b)))
+                  (syn (llm/local-llm-synthesize-aln (desktopstate-model dst) prompt app-name))
+                  (sr (car syn))
+                  (gen-aln (cdr syn)))
+             (res/Ok (map "ok" (json/json-true)
+                          "drive_addr" addr
+                          "app_aln" gen-aln
+                          "template" (llm/scoreresult-template-name sr)
+                          "used_lora" (bool-json (llm/scoreresult-used-lora sr))
+                          "lora_addr" (llm/scoreresult-lora-addr sr)))))))))
+
+  ;; 6c. desktop/apply_compiled_wasm(drive_addr, new_version, new_aln, wasm_b64, compile_ms, event_input)
+  ;;     Pure in-process zero-import WASM sandbox verify + PNG repaint + crash-atomic AOSOPFS1 save (Win64-safe).
+  (def- desktop-apply-compiled-wasm ((dst DesktopState) (addr str) (ver str) (new-aln str)
+                                     (wasm-b64 str) (compile-ms i64) (ev str) (ts i64))
+      -> (res/Result (pair DesktopState (map str any)) str) (!io !fs)
+    (if (not (desktop-valid-b32? addr))
+      (res/Err (cat "ERR_CLEARNET_DENIED: apply_compiled_wasm target must be canonical .b32.i2p (got: " addr ")"))
+      (let* ((mst (desktopstate-mcp dst))
+             (br (mcp/mcpstate-browser mst)))
+        (match (store/drive-store-get (app/beakerbrowser-store br) addr)
+          ((res/Err e) (res/Err e))
+          ((res/Ok prev)
+           (match (b64/base64-decode wasm-b64)
+             ((res/Err e) (res/Err (cat "ERR_WASM_B64: " e)))
+             ((res/Ok wasm-bytes)
+              (let ((caps (ds/drivemanifest-caps-mask (ds/drivebundle-manifest prev)))
+                    (lims (lim/browser-default-limits)))
+                (match (hc/host-wasm-exec-bytes caps wasm-bytes "render_aml" ev 8192 lims)
+                  ((res/Err e)
+                   (res/Ok (cons dst (map "ok" (json/json-false)
+                                          "stage" "sandbox"
+                                          "compile_ms" compile-ms
+                                          "diagnostics" e))))
+                  ((res/Ok wout)
+                   (let ((aml-final (hc/wasmexecout-out-bytes wout)))
+                     (match (app/browser-hot-reload br addr ver new-aln wasm-bytes aml-final ev ts)
+                       ((res/Err e) (res/Err e))
+                       ((res/Ok br1)
+                        (match (store/drive-store-save-disk (app/beakerbrowser-store br1) (mcp/mcpstate-seed-dir mst) addr)
+                          ((res/Err e) (res/Err e))
+                          ((res/Ok _)
+                           (let* ((_w-aln (bytes-write-file new-aln (cat (mcp/mcpstate-seed-dir mst) "/" addr "/app.aln") 420))
+                                  (mst1 (mcp/make-mcpstate br1 (mcp/mcpstate-alien-bin mst) (mcp/mcpstate-lib-dir mst)
+                                                           (mcp/mcpstate-work-dir mst) (mcp/mcpstate-seed-dir mst)
+                                                           (mcp/mcpstate-cheatsheet mst) (fx+ (mcp/mcpstate-seq mst) 1)))
+                                  (dst1 (make-desktopstate mst1 (desktopstate-model dst) (desktopstate-sam-port dst))))
+                             (match (store/drive-store-get (app/beakerbrowser-store br1) addr)
+                               ((res/Err e) (res/Err e))
+                               ((res/Ok upd-b)
+                                (let ((snap (tab-snapshot-obj br1 upd-b compile-ms)))
+                                  (res/Ok (cons dst1 (put snap "seeded_dir"
+                                                          (cat (mcp/mcpstate-seed-dir mst) "/" addr)))))))))))))))))))))))
 
   ;; 7. desktop/sync_disk_drive(drive_addr, event_input)
   ;;    Reloads a crash-atomic AOSOPFS1 drive persisted on disk by an external MCP agent (`alien-browser-mcp`),
@@ -336,21 +411,46 @@
                     (match (desktop-sync-disk-drive dst addr ev ts)
                       ((res/Ok pr) (make-desktopstepres (car pr) (rpc/encode-result id (cdr pr))))
                       ((res/Err e) (make-desktopstepres dst (rpc/encode-error id -32005 e))))))
+                 ((equal meth "desktop/synthesize_prompt")
+                  (let ((addr (map-str-or params "drive_addr" ""))
+                        (prompt (map-str-or params "prompt" "")))
+                    (match (desktop-synthesize-prompt dst addr prompt)
+                      ((res/Ok obj) (make-desktopstepres dst (rpc/encode-result id obj)))
+                      ((res/Err e) (make-desktopstepres dst (rpc/encode-error id -32006 e))))))
+                 ((equal meth "desktop/apply_compiled_wasm")
+                  (let* ((addr (map-str-or params "drive_addr" ""))
+                         (ver (map-str-or params "new_version" "0.2.0-edit"))
+                         (aln (map-str-or params "new_aln" ""))
+                         (wb64 (map-str-or params "wasm_b64" ""))
+                         (ev (map-str-or params "event_input" "desktop-edit"))
+                         (raw-ms (get params "compile_ms"))
+                         (cms (if (fixnump raw-ms) raw-ms 0)))
+                    (match (desktop-apply-compiled-wasm dst addr ver aln wb64 cms ev ts)
+                      ((res/Ok pr) (make-desktopstepres (car pr) (rpc/encode-result id (cdr pr))))
+                      ((res/Err e) (make-desktopstepres dst (rpc/encode-error id -32007 e))))))
                  (t
                   ;; Delegate standard MCP requests (`initialize`, `tools/list`, `tools/call`) seamlessly!
                   (let* ((msr (mcp/mcp-handle-line (desktopstate-mcp dst) line ts))
                          (dst1 (make-desktopstate (mcp/mcpstepres-state msr) (desktopstate-model dst) (desktopstate-sam-port dst))))
                     (make-desktopstepres dst1 (mcp/mcpstepres-reply msr))))))))))))
 
+  ;; Strip trailing CR (`\r`) if stdin arrives with Windows CRLF line endings.
+  (def- strip-cr ((s str)) -> str
+    (let ((n (len s)))
+      (if (and (fx> n 0) (fx= (byte s (fx- n 1)) 13))
+        (sub s 0 (fx- n 1))
+        s)))
+
   ;; Stdio JSON-RPC 2.0 daemon event loop for `build/alien-beaker-desktopd`.
   (def desktop-stdio-loop ((dst DesktopState) (ts i64)) -> i64 (!io !fs !exec)
-    (let ((line (read-line)))
-      (if (null line)
+    (let ((raw-line (read-line)))
+      (if (null raw-line)
         0
-        (if (fx= (len line) 0)
-          (desktop-stdio-loop dst ts)
-          (let ((sr (desktop-handle-line dst line ts)))
-            (if (fx> (len (desktopstepres-reply sr)) 0)
-              (print (cat (desktopstepres-reply sr) "\n"))
-              nil)
-            (desktop-stdio-loop (desktopstepres-state sr) (fx+ ts 1))))))))
+        (let ((line (strip-cr raw-line)))
+          (if (fx= (len line) 0)
+            (desktop-stdio-loop dst ts)
+            (let ((sr (desktop-handle-line dst line ts)))
+              (if (fx> (len (desktopstepres-reply sr)) 0)
+                (print (cat (desktopstepres-reply sr) "\n"))
+                nil)
+              (desktop-stdio-loop (desktopstepres-state sr) (fx+ ts 1)))))))))

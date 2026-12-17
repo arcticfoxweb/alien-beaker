@@ -50,7 +50,7 @@
          ;; 1. MCP initialize & tools/list
          (r-init (mcp/mcp-handle-line st0 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}" 1000))
          (r-list (mcp/mcp-handle-line (mcp/mcpstepres-state r-init) "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}" 1001))
-         (init-ok (and (has-sub? (mcp/mcpstepres-reply r-init) "alien-beaker-mcp")
+         (init-ok (and (has-sub? (mcp/mcpstepres-reply r-init) "alien-browser-mcp")
                        (has-sub? (mcp/mcpstepres-reply r-list) "inspect_drive")
                        (has-sub? (mcp/mcpstepres-reply r-list) "fork_drive")
                        (has-sub? (mcp/mcpstepres-reply r-list) "compile_verify")

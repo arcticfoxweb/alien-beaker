@@ -1,0 +1,48 @@
+diff --git a/src/xa_air_rt_pal_win.aln b/src/xa_air_rt_pal_win.aln
+index a74d22d3..23f1bc56 100644
+--- a/src/xa_air_rt_pal_win.aln
++++ b/src/xa_air_rt_pal_win.aln
+@@ -817,8 +817,41 @@
+     (routine "rt_pal_sys_sigaction" (($x7 sig act oldact sigsetsize)) i64 (ret -38))
+     (routine "rt_pal_sys_prlimit64" (($x7 pid res newlim oldlim)) i64 (ret -38))
+     (routine "rt_pal_sys_getrlimit" (($x7 res rlim)) i64 (ret -38))
+-    (routine "rt_pal_sys_statx" (($x7 dirfd path flags mask out_buf)) i64 (ret -38))
+-    (routine "rt_pal_sys_fstatat" (($x7 dirfd path out_buf flags)) i64 (ret -38))))
++    (routine "rt_pal_sys_statx" (($x7 dirfd path flags mask out_buf))
++      i64
++      (let*
++        ((pb ptr (alloca 24))
++          (pb_i i64 (ptr->i64 pb))
++          (use_fstat b1 (and (!= (and flags 4096) 0) (or (== path 0) (== ($x5 (i64->ptr path) 0) 0))))
++          (rc i64
++            (if use_fstat
++              (call "rt_pal_fstat" dirfd pb_i)
++              (call "rt_pal_stat" path ($x12 (and flags 256) 1 0) pb_i))))
++        (if (< rc 0) (ret rc))
++        (let ((out ptr (i64->ptr out_buf)))
++          (memset out (trunc i8 0) 256)
++          (store i32 out 0 (trunc i32 2047))
++          (store i16 out 28 (trunc i16 (load i64 pb 8)))
++          (store i64 out 40 (load i64 pb 0))
++          (store i64 out 112 (sdiv (load i64 pb 16) 1000000000))
++          (ret 0))))
++    (routine "rt_pal_sys_fstatat" (($x7 dirfd path out_buf flags))
++      i64
++      (let*
++        ((pb ptr (alloca 24))
++          (pb_i i64 (ptr->i64 pb))
++          (use_fstat b1 (and (!= (and flags 4096) 0) (or (== path 0) (== ($x5 (i64->ptr path) 0) 0))))
++          (rc i64
++            (if use_fstat
++              (call "rt_pal_fstat" dirfd pb_i)
++              (call "rt_pal_stat" path ($x12 (and flags 256) 1 0) pb_i))))
++        (if (< rc 0) (ret rc))
++        (let ((out ptr (i64->ptr out_buf)))
++          (memset out (trunc i8 0) 144)
++          (store i32 out 24 (trunc i32 (load i64 pb 8)))
++          (store i64 out 48 (load i64 pb 0))
++          (store i64 out 88 (sdiv (load i64 pb 16) 1000000000))
++          (ret 0))))))
+ 
+ ;; Initialize library TLS and attach caller threads under the lifecycle lock.
+ (def- xa-air-rt-pal-win-init-and-attach ()

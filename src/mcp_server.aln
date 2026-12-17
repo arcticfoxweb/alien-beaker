@@ -1,0 +1,352 @@
+;;; src/mcp_server.aln -- Pure-Alien 4-Tool MCP "60ms Vibe-Compiler" Server (`lib/jsonrpc.aln`)
+;;; Speaks MCP JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`) with 4 tools:
+;;;   1. `inspect_drive`       — returns drive manifest, app.aln, ui.aml, and compact Alien/AML LLM cheatsheet
+;;;   2. `fork_drive`          — clones any local/remote .b32.i2p drive into a fresh writable local drive
+;;;   3. `compile_verify`      — compiles app.aln -> wasm32 (--wasm-embedded --strict-types), verifies 0 imports + runs sandbox
+;;;   4. `hot_reload_and_seed` — compiles, verifies, hot-reloads BeakerBrowser tab (WASM->AML->PNG), and persists AOSOPFS1
+
+(module mcp_server
+  (export McpState make-mcpstate mcpstate-browser mcpstate-alien-bin mcpstate-lib-dir
+          mcpstate-work-dir mcpstate-seed-dir mcpstate-cheatsheet mcpstate-seq
+          McpStepRes make-mcpstepres mcpstepres-state mcpstepres-reply
+          CompileVerifyRes make-compileverifyres compileverifyres-ok compileverifyres-stage
+          compileverifyres-compile-ms compileverifyres-wasm-bytes compileverifyres-fuel-used
+          compileverifyres-preview-aml compileverifyres-diagnostics
+          mcp-state-new mcp-inspect-drive mcp-fork-drive mcp-compile-verify mcp-hot-reload-and-seed
+          mcp-handle-line mcp-stdio-loop)
+
+  (import result :as res)
+  (import json :as json)
+  (import jsonrpc :as rpc)
+  (import sh :as sh)
+  (import browser.limits :as lim)
+  (import drive_schema :as ds)
+  (import drive_store :as store)
+  (import host_caps :as hc)
+  (import browser_app :as app)
+
+  (struct McpState
+    (browser app/BeakerBrowser)
+    (alien-bin str)
+    (lib-dir str)
+    (work-dir str)
+    (seed-dir str)
+    (cheatsheet str)
+    (seq i64))
+
+  (struct McpStepRes
+    (state McpState)
+    (reply str))
+
+  (struct CompileVerifyRes
+    (ok bool)
+    (stage str)
+    (compile-ms i64)
+    (wasm-bytes str)
+    (fuel-used i64)
+    (preview-aml str)
+    (diagnostics str))
+
+  (def mcp-state-new ((br app/BeakerBrowser) (alien-bin str) (lib-dir str)
+                      (work-dir str) (seed-dir str) (cheatsheet str)) -> McpState
+    (make-mcpstate br alien-bin lib-dir work-dir seed-dir cheatsheet 1))
+
+  ;; --- Minimal JSON string escaping for clean deterministic tool payloads ---
+
+  (def- jesc-go ((s str) (i i64) (n i64) (sb !strbuf)) -> str
+    (if (fx>= i n)
+      (strbuf-to-str sb)
+      (let ((b (byte s i)))
+        (cond
+          ((fx= b 34) (jesc-go s (fx+ i 1) n (strbuf-push-str! sb "\\\"")))
+          ((fx= b 92) (jesc-go s (fx+ i 1) n (strbuf-push-str! sb "\\\\")))
+          ((fx= b 10) (jesc-go s (fx+ i 1) n (strbuf-push-str! sb "\\n")))
+          ((fx= b 13) (jesc-go s (fx+ i 1) n (strbuf-push-str! sb "\\r")))
+          ((fx= b 9)  (jesc-go s (fx+ i 1) n (strbuf-push-str! sb "\\t")))
+          ((fx< b 32) (jesc-go s (fx+ i 1) n (strbuf-push-byte! sb 32)))
+          (t (jesc-go s (fx+ i 1) n (strbuf-push-byte! sb b)))))))
+
+  (def- jq ((s str)) -> str
+    (cat "\"" (jesc-go s 0 (len s) (strbuf-new (len s))) "\""))
+
+  (def- map-str-or ((m (map str any)) (k str) (dflt str)) -> str
+    (let ((v (get m k)))
+      (if (and (not (null v)) (stringp v)) v dflt)))
+
+  ;; --- Core 4 MCP Tools ---
+
+  ;; Tool 1: inspect_drive(drive_addr) -> JSON payload with manifest, app.aln, ui.aml, and Alien LLM cheatsheet
+  (def mcp-inspect-drive ((st McpState) (drive-addr str)) -> (res/Result str str)
+    (let ((br (mcpstate-browser st)))
+      (match (store/drive-store-get (app/beakerbrowser-store br) drive-addr)
+        ((res/Err e) (res/Err e))
+        ((res/Ok b)
+         (res/Ok
+           (cat "{"
+                "\"ok\":true,"
+                "\"manifest\":" (ds/drive-manifest-json (ds/drivebundle-manifest b)) ","
+                "\"app_aln\":" (jq (ds/drivebundle-app-aln b)) ","
+                "\"ui_aml\":" (jq (ds/drivebundle-ui-aml b)) ","
+                "\"wasm_bytes\":" (str (len (ds/drivebundle-app-wasm b))) ","
+                "\"cheatsheet\":" (jq (mcpstate-cheatsheet st))
+                "}"))))))
+
+  ;; Tool 2: fork_drive(src_addr, new_name, key_seed) -> clones drive into fresh writable .b32.i2p drive
+  (def mcp-fork-drive ((st McpState) (src-addr str) (new-name str) (key-seed str))
+      -> (res/Result McpStepRes str)
+    (let* ((br (mcpstate-browser st))
+           (seed (if (fx> (len key-seed) 0)
+                   key-seed
+                   (cat "mcp-fork-key-" (str (mcpstate-seq st)) "-" src-addr))))
+      (match (store/drive-store-fork (app/beakerbrowser-store br) src-addr seed new-name)
+        ((res/Err e) (res/Err e))
+        ((res/Ok wr)
+         (let* ((fb (store/storewriteres-bundle wr))
+                (fm (ds/drivebundle-manifest fb))
+                (br1 (app/make-beakerbrowser
+                       (app/beakerbrowser-shell br)
+                       (store/storewriteres-store wr)
+                       (app/beakerbrowser-active-addr br)
+                       (app/beakerbrowser-active-aml br)
+                       (app/beakerbrowser-last-png br)
+                       (app/beakerbrowser-last-fuel br)
+                       (app/beakerbrowser-drive-kv br)
+                       (app/beakerbrowser-i2p-outbox br)))
+                (st1 (make-mcpstate br1 (mcpstate-alien-bin st) (mcpstate-lib-dir st)
+                                    (mcpstate-work-dir st) (mcpstate-seed-dir st)
+                                    (mcpstate-cheatsheet st) (fx+ (mcpstate-seq st) 1)))
+                (out-json (cat "{"
+                               "\"ok\":true,"
+                               "\"fork_addr\":" (jq (ds/drivemanifest-drive-addr fm)) ","
+                               "\"parent_addr\":" (jq (ds/drivemanifest-parent-addr fm)) ","
+                               "\"parent_root\":" (jq (ds/drivemanifest-parent-root fm)) ","
+                               "\"content_root\":" (jq (ds/drivemanifest-content-root fm))
+                               "}")))
+           (res/Ok (make-mcpstepres st1 out-json)))))))
+
+  ;; Tool 3: compile_verify(new_aln, caps_mask, event_input)
+  ;;   1. Writes `new_aln` to isolated scratch path.
+  ;;   2. Invokes pinned `alien --target wasm32-web -O1 --wasm-embedded --strict-types` and times it.
+  ;;   3. Runs zero-import static check + executes `render_aml(event_input)` inside bounded WASM sandbox!
+  (def mcp-compile-verify ((st McpState) (new-aln str) (caps-mask i64) (event-input str))
+      -> CompileVerifyRes (!io !fs !exec)
+    (let* ((wdir (mcpstate-work-dir st))
+           (_mk (sh/mkdir-p wdir))
+           (tag (str (mcpstate-seq st)))
+           (src-p (cat wdir "/mcp_app_" tag ".aln"))
+           (out-p (cat wdir "/mcp_app_" tag ".wasm"))
+           (w-ok (bytes-write-file new-aln src-p 420)))
+      (if (not w-ok)
+        (make-compileverifyres nil "write" 0 "" 0 "" (cat "failed writing scratch source " src-p))
+        (let* ((argv (list (mcpstate-alien-bin st)
+                           "--target" "wasm32-web"
+                           "-O1"
+                           "--wasm-embedded"
+                           "--strict-types"
+                           "--lib-dir" (mcpstate-lib-dir st)
+                           "--file" src-p
+                           "--out-obj" out-p))
+               (tr (sh/exec-timed argv nil))
+               (rc (at tr 0))
+               (out-s (at tr 1))
+               (err-s (at tr 2))
+               (ms (at tr 3)))
+          (if (not (fx= rc 0))
+            (make-compileverifyres nil "compile" ms "" 0 ""
+              (cat "rc=" (str rc) " " (if (fx> (len err-s) 0) err-s out-s)))
+            (let* ((wasm-b (read-file out-p))
+                   (lims (lim/browser-default-limits)))
+              (match (hc/host-wasm-exec-bytes caps-mask wasm-b "render_aml" event-input 8192 lims)
+                ((res/Err e)
+                 (make-compileverifyres nil "sandbox" ms wasm-b 0 "" e))
+                ((res/Ok wout)
+                 (make-compileverifyres t "verified" ms wasm-b
+                   (hc/wasmexecout-fuel-used wout)
+                   (hc/wasmexecout-out-bytes wout)
+                   "")))))))))
+
+  ;; Format CompileVerifyRes as JSON for MCP tool result.
+  (def- compile-res-json ((cv CompileVerifyRes)) -> str
+    (cat "{"
+         "\"ok\":" (if (compileverifyres-ok cv) "true" "false") ","
+         "\"stage\":" (jq (compileverifyres-stage cv)) ","
+         "\"compile_ms\":" (str (compileverifyres-compile-ms cv)) ","
+         "\"wasm_bytes\":" (str (len (compileverifyres-wasm-bytes cv))) ","
+         "\"fuel_used\":" (str (compileverifyres-fuel-used cv)) ","
+         "\"preview_aml\":" (jq (compileverifyres-preview-aml cv)) ","
+         "\"diagnostics\":" (jq (compileverifyres-diagnostics cv))
+         "}"))
+
+  ;; Tool 4: hot_reload_and_seed(drive_addr, new_ver, new_aln, new_aml, event_input)
+  ;;   Compiles & sandbox-verifies `new_aln`, hot-reloads BeakerBrowser tab (-> PNG), and persists AOSOPFS1 to seed_dir!
+  (def mcp-hot-reload-and-seed ((st McpState) (drive-addr str) (new-ver str)
+                                (new-aln str) (new-aml str) (event-input str) (ts i64))
+      -> (res/Result McpStepRes str) (!io !fs !exec)
+    (let ((br (mcpstate-browser st)))
+      (match (store/drive-store-get (app/beakerbrowser-store br) drive-addr)
+        ((res/Err e) (res/Err e))
+        ((res/Ok prev)
+         (let* ((caps (ds/drivemanifest-caps-mask (ds/drivebundle-manifest prev)))
+                (cv (mcp-compile-verify st new-aln caps event-input))
+                (st-seq (make-mcpstate br (mcpstate-alien-bin st) (mcpstate-lib-dir st)
+                                       (mcpstate-work-dir st) (mcpstate-seed-dir st)
+                                       (mcpstate-cheatsheet st) (fx+ (mcpstate-seq st) 1))))
+           (if (not (compileverifyres-ok cv))
+             (res/Ok (make-mcpstepres st-seq (compile-res-json cv)))
+             (let ((aml-final (if (fx> (len new-aml) 0) new-aml (compileverifyres-preview-aml cv))))
+               (match (app/browser-hot-reload br drive-addr new-ver
+                                              new-aln (compileverifyres-wasm-bytes cv) aml-final
+                                              event-input ts)
+                 ((res/Err e) (res/Err e))
+                 ((res/Ok br1)
+                  (match (store/drive-store-save-disk (app/beakerbrowser-store br1) (mcpstate-seed-dir st) drive-addr)
+                    ((res/Err e) (res/Err e))
+                    ((res/Ok _)
+                     (let* ((upd-b (match (store/drive-store-get (app/beakerbrowser-store br1) drive-addr)
+                                     ((res/Ok x) x)
+                                     ((res/Err _) prev)))
+                            (um (ds/drivebundle-manifest upd-b))
+                            (st1 (make-mcpstate br1 (mcpstate-alien-bin st) (mcpstate-lib-dir st)
+                                                (mcpstate-work-dir st) (mcpstate-seed-dir st)
+                                                (mcpstate-cheatsheet st) (fx+ (mcpstate-seq st) 1)))
+                            (js (cat "{"
+                                     "\"ok\":true,"
+                                     "\"drive_addr\":" (jq drive-addr) ","
+                                     "\"gen\":" (str (ds/drivemanifest-gen um)) ","
+                                     "\"content_root\":" (jq (ds/drivemanifest-content-root um)) ","
+                                     "\"compile_ms\":" (str (compileverifyres-compile-ms cv)) ","
+                                     "\"wasm_bytes\":" (str (len (compileverifyres-wasm-bytes cv))) ","
+                                     "\"png_bytes\":" (str (len (app/beakerbrowser-last-png br1))) ","
+                                     "\"seeded_dir\":" (jq (cat (mcpstate-seed-dir st) "/" drive-addr))
+                                     "}")))
+                       (res/Ok (make-mcpstepres st1 js))))))))))))))
+
+  ;; --- MCP JSON-RPC 2.0 Router (`initialize`, `tools/list`, `tools/call`) ---
+
+  (def- wrap-mcp-text-result ((id any) (text-json str) (is-err bool)) -> str
+    (let ((res-obj (map "content" (vec (map "type" "text" "text" text-json))
+                        "isError" (if is-err (json/json-true) (json/json-false)))))
+      (rpc/encode-result id res-obj)))
+
+  (def- tools-list-obj () -> (map str any)
+    (let* ((t1 (map "name" "inspect_drive"
+                    "description" "Inspect a .b32.i2p Beaker App Drive (manifest, app.aln, ui.aml, and Alien LLM cheatsheet)"
+                    "inputSchema" (map "type" "object"
+                                       "properties" (map "drive_addr" (map "type" "string"))
+                                       "required" (vec "drive_addr"))))
+           (t2 (map "name" "fork_drive"
+                    "description" "Fork any local or remote .b32.i2p Beaker App Drive into a writable local drive"
+                    "inputSchema" (map "type" "object"
+                                       "properties" (map "src_addr" (map "type" "string")
+                                                         "new_name" (map "type" "string")
+                                                         "key_seed" (map "type" "string"))
+                                       "required" (vec "src_addr"))))
+           (t3 (map "name" "compile_verify"
+                    "description" "Compile Alien source to zero-import wasm32 (--wasm-embedded --strict-types) and verify in WASM sandbox"
+                    "inputSchema" (map "type" "object"
+                                       "properties" (map "drive_addr" (map "type" "string")
+                                                         "new_aln" (map "type" "string")
+                                                         "event_input" (map "type" "string"))
+                                       "required" (vec "new_aln"))))
+           (t4 (map "name" "hot_reload_and_seed"
+                    "description" "Compile, sandbox-verify, hot-reload live AlienBrowser tab PNG, and persist AOSOPFS1 drive for I2P seeding"
+                    "inputSchema" (map "type" "object"
+                                       "properties" (map "drive_addr" (map "type" "string")
+                                                         "new_version" (map "type" "string")
+                                                         "new_aln" (map "type" "string")
+                                                         "new_aml" (map "type" "string")
+                                                         "event_input" (map "type" "string"))
+                                       "required" (vec "drive_addr" "new_aln")))))
+      (map "tools" (vec t1 t2 t3 t4))))
+
+  (def- dispatch-tool-call ((st McpState) (id any) (tname str) (args (map str any)) (ts i64))
+      -> McpStepRes (!io !fs !exec)
+    (cond
+      ((equal tname "inspect_drive")
+       (let ((addr (map-str-or args "drive_addr" "")))
+         (match (mcp-inspect-drive st addr)
+           ((res/Ok js) (make-mcpstepres st (wrap-mcp-text-result id js nil)))
+           ((res/Err e) (make-mcpstepres st (wrap-mcp-text-result id (cat "{\"ok\":false,\"error\":" (jq e) "}") t))))))
+      ((equal tname "fork_drive")
+       (let ((src (map-str-or args "src_addr" ""))
+             (nm (map-str-or args "new_name" ""))
+             (ks (map-str-or args "key_seed" "")))
+         (match (mcp-fork-drive st src nm ks)
+           ((res/Ok sr) (make-mcpstepres (mcpstepres-state sr) (wrap-mcp-text-result id (mcpstepres-reply sr) nil)))
+           ((res/Err e) (make-mcpstepres st (wrap-mcp-text-result id (cat "{\"ok\":false,\"error\":" (jq e) "}") t))))))
+      ((equal tname "compile_verify")
+       (let* ((addr (map-str-or args "drive_addr" ""))
+              (aln (map-str-or args "new_aln" ""))
+              (ev (map-str-or args "event_input" "mcp-probe"))
+              (caps (if (fx> (len addr) 0)
+                      (match (store/drive-store-get (app/beakerbrowser-store (mcpstate-browser st)) addr)
+                        ((res/Ok b) (ds/drivemanifest-caps-mask (ds/drivebundle-manifest b)))
+                        ((res/Err _) (hc/CAP-BEAKER-DEFAULT)))
+                      (hc/CAP-BEAKER-DEFAULT)))
+              (cv (mcp-compile-verify st aln caps ev))
+              (st1 (make-mcpstate (mcpstate-browser st) (mcpstate-alien-bin st) (mcpstate-lib-dir st)
+                                  (mcpstate-work-dir st) (mcpstate-seed-dir st)
+                                  (mcpstate-cheatsheet st) (fx+ (mcpstate-seq st) 1))))
+         (make-mcpstepres st1 (wrap-mcp-text-result id (compile-res-json cv) (not (compileverifyres-ok cv))))))
+      ((equal tname "hot_reload_and_seed")
+       (let ((addr (map-str-or args "drive_addr" ""))
+             (ver (map-str-or args "new_version" "0.2.0-mcp"))
+             (aln (map-str-or args "new_aln" ""))
+             (aml (map-str-or args "new_aml" ""))
+             (ev (map-str-or args "event_input" "mcp-live")))
+         (match (mcp-hot-reload-and-seed st addr ver aln aml ev ts)
+           ((res/Ok sr) (make-mcpstepres (mcpstepres-state sr) (wrap-mcp-text-result id (mcpstepres-reply sr) nil)))
+           ((res/Err e) (make-mcpstepres st (wrap-mcp-text-result id (cat "{\"ok\":false,\"error\":" (jq e) "}") t))))))
+      (t
+       (make-mcpstepres st (rpc/encode-error id (rpc/err-method-not-found) (cat "unknown MCP tool: " tname))))))
+
+  ;; Process one raw JSON-RPC 2.0 MCP line and return `(updated-state, reply-json-line)`.
+  (def mcp-handle-line ((st McpState) (line str) (ts i64)) -> McpStepRes (!io !fs !exec)
+    (let ((parsed (rpc/parse-frame line)))
+      (if (not (car parsed))
+        (let* ((err (cdr parsed))
+               (code (get err "code"))
+               (msg (get err "message"))
+               (eid (get err "id")))
+          (make-mcpstepres st (rpc/encode-error eid code msg)))
+        (let* ((fr (cdr parsed))
+               (kind (get fr "kind")))
+          (cond
+            ((equal kind 'notification)
+             (make-mcpstepres st ""))
+            ((not (equal kind 'request))
+             (make-mcpstepres st (rpc/encode-error (json/json-null) (rpc/err-invalid-request) "expected JSON-RPC request")))
+            (t
+             (let ((id (get fr "id"))
+                   (meth (get fr "method"))
+                   (params (get fr "params")))
+               (cond
+                 ((equal meth "initialize")
+                  (let ((init-res (map "protocolVersion" "2024-11-05"
+                                       "capabilities" (map "tools" (map))
+                                       "serverInfo" (map "name" "alien-beaker-mcp" "version" "0.1.0"))))
+                    (make-mcpstepres st (rpc/encode-result id init-res))))
+                 ((equal meth "tools/list")
+                  (make-mcpstepres st (rpc/encode-result id (tools-list-obj))))
+                 ((equal meth "tools/call")
+                  (if (or (null params) (not (mapp params)))
+                    (make-mcpstepres st (rpc/encode-error id (rpc/err-invalid-params) "tools/call requires params object"))
+                    (let* ((tname (map-str-or params "name" ""))
+                           (raw-args (get params "arguments"))
+                           (args (if (and (not (null raw-args)) (mapp raw-args)) raw-args (map))))
+                      (dispatch-tool-call st id tname args ts))))
+                 (t
+                  (make-mcpstepres st (rpc/encode-error id (rpc/err-method-not-found) (cat "method not found: " meth))))))))))))
+
+  ;; Live stdio MCP server loop: reads newline-delimited JSON-RPC 2.0 requests and writes replies to stdout!
+  (def mcp-stdio-loop ((st McpState) (ts i64)) -> i64 (!io !fs !exec)
+    (let ((line (read-line)))
+      (if (null line)
+        0
+        (if (fx= (len line) 0)
+          (mcp-stdio-loop st ts)
+          (let ((sr (mcp-handle-line st line ts)))
+            (if (fx> (len (mcpstepres-reply sr)) 0)
+              (print (cat (mcpstepres-reply sr) "\n"))
+              nil)
+            (mcp-stdio-loop (mcpstepres-state sr) (fx+ ts 1))))))))

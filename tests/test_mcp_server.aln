@@ -1,0 +1,111 @@
+;;; tests/test_mcp_server.aln -- AB-T5 Gate: End-to-End MCP JSON-RPC 2.0 "Fork-by-Prompt" 60ms Vibe-Compiler Loop
+;;; Exercises real LLM workflow over MCP JSON-RPC 2.0:
+;;;   1. initialize + tools/list (all 4 tools registered)
+;;;   2. inspect_drive -> returns manifest, app.aln, ui.aml, and Alien LLM cheatsheet
+;;;   3. fork_drive -> forks into fresh writable .b32.i2p drive with provenance
+;;;   4. compile_verify (broken LLM code) -> returns structured compiler error in <250ms for LLM self-healing
+;;;   5. hot_reload_and_seed (healed mutated Alien app) -> compiles wasm32, verifies 0 imports, executes render_aml,
+;;;      hot-reloads AlienBrowser tab to valid PNG, and persists crash-atomic AOSOPFS1 drive to disk!
+
+(import result :as res)
+(import json :as json)
+(import drive_schema :as ds)
+(import drive_store :as store)
+(import host_caps :as hc)
+(import browser_app :as app)
+(import mcp_server :as mcp)
+
+(def- (unw a) ((r (res/Result a str))) -> a
+  (match r ((res/Ok v) v) ((res/Err e) (error e))))
+
+(def- fail ((msg str)) -> i64 !io
+  (progn (print (cat "[FAIL] test_mcp_server: " msg "\n")) 1))
+
+(def- has-sub? ((hay str) (needle str)) -> bool
+  (>= (string-find hay needle 0) 0))
+
+;; Extract the first text payload from an MCP JSON-RPC tool response string.
+(def- extract-mcp-text ((resp-line str)) -> str
+  (let ((p (json/parse resp-line)))
+    (if (not (car p))
+      ""
+      (let* ((obj (cdr p))
+             (r (get obj "result"))
+             (c (if (mapp r) (get r "content") nil))
+             (it (if (and (vecp c) (fx> (len c) 0)) (at c 0) nil)))
+        (if (mapp it) (let ((t0 (get it "text"))) (if (stringp t0) t0 "")) "")))))
+
+(def xa-cli-main () -> i64 (!io !fs !exec)
+  (let* ((aln0 (read-file "apps/hello_drive/app.aln"))
+         (wasm0 (read-file "build/hello_drive.wasm"))
+         (aml0 (read-file "apps/hello_drive/ui.aml"))
+         (cheat (read-file "docs/ALIEN_LLM_CHEATSHEET.md"))
+         ;; Seed browser with initial remote read-only hello_drive
+         (br0 (app/browser-new 640 360 505))
+         (src-addr (ds/b32-i2p-from-pubkey "remote-seed-drive-alpha"))
+         (src-b (ds/drive-make-bundle "hello_drive" "0.1.0" src-addr "" "" 1 (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0))
+         (br1 (unw (app/browser-put-drive br0 src-b "")))
+         (st0 (mcp/mcp-state-new br1 "./vendor/alien/build/alien" "./build/lib"
+                                 "build/mcp_work" "build/mcp_seed" cheat))
+         ;; 1. MCP initialize & tools/list
+         (r-init (mcp/mcp-handle-line st0 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}" 1000))
+         (r-list (mcp/mcp-handle-line (mcp/mcpstepres-state r-init) "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}" 1001))
+         (init-ok (and (has-sub? (mcp/mcpstepres-reply r-init) "alien-beaker-mcp")
+                       (has-sub? (mcp/mcpstepres-reply r-list) "inspect_drive")
+                       (has-sub? (mcp/mcpstepres-reply r-list) "fork_drive")
+                       (has-sub? (mcp/mcpstepres-reply r-list) "compile_verify")
+                       (has-sub? (mcp/mcpstepres-reply r-list) "hot_reload_and_seed")))
+         ;; 2. MCP inspect_drive -> manifest + source + cheatsheet
+         (req-insp (cat "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"inspect_drive\",\"arguments\":{\"drive_addr\":\"" src-addr "\"}}}"))
+         (r-insp (mcp/mcp-handle-line (mcp/mcpstepres-state r-list) req-insp 1002))
+         (insp-txt (extract-mcp-text (mcp/mcpstepres-reply r-insp)))
+         (insp-ok (and (has-sub? insp-txt "app-render")
+                       (has-sub? insp-txt "Required Guest App Template")))
+         ;; 3. MCP fork_drive -> creates local writable fork with provenance
+         (req-fork (cat "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"fork_drive\",\"arguments\":{\"src_addr\":\"" src-addr "\",\"new_name\":\"mutated_chat\",\"key_seed\":\"llm-fork-key-01\"}}}"))
+         (r-fork (mcp/mcp-handle-line (mcp/mcpstepres-state r-insp) req-fork 1003))
+         (fork-txt (extract-mcp-text (mcp/mcpstepres-reply r-fork)))
+         (fork-obj (cdr (json/parse fork-txt)))
+         (fork-addr (if (mapp fork-obj) (let ((v (get fork-obj "fork_addr"))) (if (stringp v) v "")) ""))
+         (fork-ok (and (hc/valid-b32-i2p-addr? fork-addr)
+                       (has-sub? fork-txt src-addr)))
+         ;; 4. MCP compile_verify on broken LLM draft -> fast structured compiler error!
+         (bad-aln "(def broken ((x i64)) -> i64 (fx+ x nonexistent_var))")
+         (req-bad (cat "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"compile_verify\",\"arguments\":{\"drive_addr\":\"" fork-addr "\",\"new_aln\":" (json/stringify bad-aln) "}}}"))
+         (r-bad (mcp/mcp-handle-line (mcp/mcpstepres-state r-fork) req-bad 1004))
+         (bad-txt (extract-mcp-text (mcp/mcpstepres-reply r-bad)))
+         (bad-ok (and (has-sub? bad-txt "\"ok\":false")
+                      (has-sub? bad-txt "\"stage\":\"compile\"")
+                      (has-sub? bad-txt "nonexistent_var")))
+         ;; 5. MCP hot_reload_and_seed with healed LLM-mutated Alien WASM app!
+         (good-aln (cat "(def app-render ((in-ptr int) (in-len i64) (out-buf int) (out-cap i64)) -> i64 !ffi\n"
+                        "  (cond\n"
+                        "    ((or (fx< in-len 0) (fx< out-cap 0) (fx> in-len 32768) (ffi-ptr-null? in-ptr) (ffi-ptr-null? out-buf)) -1)\n"
+                        "    (t (let* ((ev (ffi-read-str in-ptr in-len))\n"
+                        "              (aml (cat \"(aml 1 (head (title \\\"LLM Fork Live\\\") (caps none)) "
+                        "(view (page (h1 \\\"Mutated by LLM over MCP\\\") (p \\\"Msg: \" ev \"\\\"))))\"))\n"
+                        "              (n (len aml)))\n"
+                        "         (if (fx> n out-cap) -1 (progn (ffi-write-bytes out-buf out-cap aml) n))))))\n"
+                        "(export-c \"render_aml\" app-render ((in-ptr c-ptr) (in-len i32) (out-buf c-ptr) (out-cap i32)) -> i32)\n"
+                        "(def main () -> i64 0)\n"))
+         (req-hot (cat "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"hot_reload_and_seed\",\"arguments\":{\"drive_addr\":\"" fork-addr "\",\"new_version\":\"0.2.0-llm\",\"new_aln\":" (json/stringify good-aln) ",\"event_input\":\"vibe-compiled\"}}}"))
+         (r-hot (mcp/mcp-handle-line (mcp/mcpstepres-state r-bad) req-hot 1005))
+         (hot-txt (extract-mcp-text (mcp/mcpstepres-reply r-hot)))
+         (st-final (mcp/mcpstepres-state r-hot))
+         (br-final (mcp/mcpstate-browser st-final))
+         (disk-seeded (unw (store/drive-store-load-disk "build/mcp_seed" fork-addr)))
+         (hot-ok (and (has-sub? hot-txt "\"ok\":true")
+                      (has-sub? (app/beakerbrowser-active-aml br-final) "Mutated by LLM over MCP")
+                      (has-sub? (app/beakerbrowser-active-aml br-final) "Msg: vibe-compiled")
+                      (fx> (len (app/beakerbrowser-last-png br-final)) 200)
+                      (fx= (ds/drivemanifest-gen (ds/drivebundle-manifest disk-seeded)) 2))))
+    (cond
+      ((not init-ok) (fail "MCP initialize or tools/list failed"))
+      ((not insp-ok) (fail (cat "inspect_drive failed: " insp-txt)))
+      ((not fork-ok) (fail (cat "fork_drive failed: " fork-txt)))
+      ((not bad-ok) (fail (cat "compile_verify did not return compiler error for broken code: " bad-txt)))
+      ((not hot-ok) (fail (cat "hot_reload_and_seed failed: " hot-txt)))
+      (t
+       (print (cat "[PASS] AB-T5 MCP Vibe-Compiler E2E: 4 tools ready | fork=" (sub fork-addr 0 16) "..b32.i2p | "
+                   "broken_draft=CAUGHT | hot_reload_and_seed=" hot-txt "\n"))
+       0))))

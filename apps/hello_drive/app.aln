@@ -4,7 +4,7 @@
 (def app-add ((a i64) (b i64)) -> i64
   (fx+ a b))
 
-(def app-render ((in-ptr any) (in-len i64) (out-buf any) (out-cap i64)) -> i64 !ffi
+(def app-render ((in-ptr int) (in-len i64) (out-buf int) (out-cap i64)) -> i64 !ffi
   (cond
     ((or (fx< in-len 0) (fx< out-cap 0) (fx> in-len 65536) (ffi-ptr-null? in-ptr) (ffi-ptr-null? out-buf)) -1)
     (t

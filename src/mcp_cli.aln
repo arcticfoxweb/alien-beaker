@@ -1,0 +1,25 @@
+;;; src/mcp_cli.aln -- Standalone Pure-Alien Stdio MCP Server Executable (`build/alien-beaker-mcp`)
+;;; Build: make mcp-bin
+;;; Run:   ./build/alien-beaker-mcp --call xa-cli-main
+
+(import result :as res)
+(import drive_schema :as ds)
+(import host_caps :as hc)
+(import browser_app :as app)
+(import mcp_server :as mcp)
+
+(def- (unw a) ((r (res/Result a str))) -> a
+  (match r ((res/Ok v) v) ((res/Err e) (error e))))
+
+(def xa-cli-main () -> i64 (!io !fs !exec)
+  (let* ((aln0 (read-file "apps/hello_drive/app.aln"))
+         (wasm0 (read-file "build/hello_drive.wasm"))
+         (aml0 (read-file "apps/hello_drive/ui.aml"))
+         (cheat (read-file "docs/ALIEN_LLM_CHEATSHEET.md"))
+         (br0 (app/browser-new 800 600 1))
+         (seed-addr (ds/b32-i2p-from-pubkey "alien-beaker-default-hello-drive"))
+         (b0 (ds/drive-make-bundle "hello_drive" "0.1.0" seed-addr "" "" 1 (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0))
+         (br1 (unw (app/browser-put-drive br0 b0 "alien-beaker-default-hello-drive")))
+         (st0 (mcp/mcp-state-new br1 "./vendor/alien/build/alien" "./build/lib"
+                                 "build/mcp_work" "build/mcp_seed" cheat)))
+    (mcp/mcp-stdio-loop st0 1000)))

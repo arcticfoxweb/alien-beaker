@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SIGN_KEY="${ALIEN_RELEASE_KEY:-$HOME/.config/alien-beaker/release_ed25519}"
-VERSION="${ALIEN_RELEASE_VERSION:-0.2.4}"
+VERSION="${ALIEN_RELEASE_VERSION:-0.2.5}"
 OUT_DIR="$ROOT/build/release"
 WINLINK="$ROOT/vendor/winlink"
 LLD_LINK="$WINLINK/usr/bin/lld-link-18"
@@ -184,7 +184,7 @@ assert len(compiled_wasm) > 10000 and compiled_wasm[:4] == b"\x00asm"
 wasm_b64 = base64.b64encode(compiled_wasm).decode("ascii")
 
 r6 = rpc(6, "desktop/apply_compiled_wasm", {
-    "drive_addr": fork_addr, "new_version": "0.2.4", "new_aln": gen_aln,
+    "drive_addr": fork_addr, "new_version": "0.2.5", "new_aln": gen_aln,
     "wasm_b64": wasm_b64, "compile_ms": 120, "event_input": "win64-agent-live"
 })
 assert r6["result"]["ok"] is True and r6["result"]["gen"] == 2
@@ -225,11 +225,48 @@ PY
 
 MSI_NAME="AlienBrowser-${VERSION}-x64.msi"
 if [ -x "$WIXL" ]; then
-  echo "[4b/5] Building native Windows Installer (${MSI_NAME}) via wixl..."
-  LD_LIBRARY_PATH="$MSITOOLS/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  echo "[4b/5] Building native Windows Installer (${MSI_NAME}) with interactive Setup Wizard UI via wixl..."
+  MSI_LD_PATH="$MSITOOLS/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  LD_LIBRARY_PATH="$MSI_LD_PATH" \
   XDG_DATA_DIRS="$MSITOOLS/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
-    "$WIXL" -a x64 -D "Version=${VERSION}" -D "StageDir=${STAGE_WIN}" \
+    "$WIXL" -a x64 --ext ui --extdir "$MSITOOLS/usr/share/wixl-0.103/ext" \
+      -D "Version=${VERSION}" -D "StageDir=${STAGE_WIN}" \
       -o "$OUT_DIR/$MSI_NAME" "$ROOT/scripts/alien-browser.wxs"
+
+  # Verify MSI UI wizard tables are populated (WelcomeDlg -> VerifyReadyDlg -> ProgressDlg -> ExitDialog + Launch)
+  MSIINFO="$MSITOOLS/usr/bin/msiinfo"
+  if [ -x "$MSIINFO" ]; then
+    MSI_TMP="$(mktemp -d)"
+    MSI_DIALOGS="$(cd "$MSI_TMP" && LD_LIBRARY_PATH="$MSI_LD_PATH" "$MSIINFO" export "$OUT_DIR/$MSI_NAME" Dialog)"
+    MSI_BINARY="$(cd "$MSI_TMP" && LD_LIBRARY_PATH="$MSI_LD_PATH" "$MSIINFO" export "$OUT_DIR/$MSI_NAME" Binary)"
+    MSI_CA="$(cd "$MSI_TMP" && LD_LIBRARY_PATH="$MSI_LD_PATH" "$MSIINFO" export "$OUT_DIR/$MSI_NAME" CustomAction)"
+    MSI_AT="$(cd "$MSI_TMP" && LD_LIBRARY_PATH="$MSI_LD_PATH" "$MSIINFO" export "$OUT_DIR/$MSI_NAME" ActionText)"
+    rm -rf "$MSI_TMP"
+    grep -q "^WelcomeDlg" <<< "$MSI_DIALOGS"
+    grep -q "^VerifyReadyDlg" <<< "$MSI_DIALOGS"
+    grep -q "^ProgressDlg" <<< "$MSI_DIALOGS"
+    grep -q "^ExitDialog" <<< "$MSI_DIALOGS"
+    grep -q "^WixUI_Bmp_Dialog" <<< "$MSI_BINARY"
+    grep -q "^LaunchAlienBrowser" <<< "$MSI_CA"
+    grep -q "^InstallFiles" <<< "$MSI_AT"
+    echo "[PASS] MSI UI Wizard tables verified (Welcome -> VerifyReady -> Progress -> ExitDialog + Launch checkbox)"
+  fi
+
+  # Live Wine64 msiexec install verification
+  if command -v podman >/dev/null 2>&1 && podman image exists localhost/alien-wine:latest 2>/dev/null; then
+    echo "[4c/5] Verifying live ${MSI_NAME} installation under Wine64 msiexec..."
+    podman run --rm --network=none -v "$OUT_DIR:/rel:ro" localhost/alien-wine:latest sh -lc "
+      set -e
+      export WINEPREFIX=/tmp/wp_msi_verify
+      export WINEDEBUG=-all
+      wine64 msiexec /i Z:\\\\rel\\\\${MSI_NAME} /qn
+      test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/AlienBrowser.exe\"
+      test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/alien-browser-desktopd.exe\"
+      test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/bin/alien-wasmc.exe\"
+      test -f \"\$WINEPREFIX/drive_c/users/root/Desktop/Alien Browser.lnk\"
+      echo '[PASS] Live Wine64 msiexec install + Desktop shortcut OK'
+    "
+  fi
 fi
 
 echo "[5/5] Generating SHA256SUMS.txt & signing with Ed25519 release key..."

@@ -1,8 +1,9 @@
-;;; src/desktop_cli.aln -- Standalone Zero-Libc Alien Desktop Daemon (`build/alien-beaker-desktopd`)
-;;; Spawned by the C# Avalonia desktop browser shell over redirected stdin/stdout pipes.
-;;; Run: ./build/alien-beaker-desktopd --call xa-cli-main
+;;; src/desktop_cli.aln -- Standalone Zero-Libc Alien Desktop Daemon (`alien-beaker-desktopd[.exe]`)
+;;; Works seamlessly both inside a dev repo checkout AND inside a standalone installed release bundle!
+;;; Run: ./alien-beaker-desktopd --call xa-cli-main
 
 (import result :as res)
+(import sh :as sh)
 (import drive_schema :as ds)
 (import host_caps :as hc)
 (import browser_app :as app)
@@ -12,16 +13,31 @@
 (def- (unw a) ((r (res/Result a str))) -> a
   (match r ((res/Ok v) v) ((res/Err e) (error e))))
 
+(def- resolve-alien-bin () -> str !fs-ro
+  (cond
+    ((sh/exists-p "bin/alien.exe") "bin/alien.exe")
+    ((sh/exists-p "bin/alien-wasm.cmd") "bin/alien-wasm.cmd")
+    ((sh/exists-p "bin/alien") "bin/alien")
+    ((sh/exists-p "./vendor/alien/build/alien.exe") "./vendor/alien/build/alien.exe")
+    (t "./vendor/alien/build/alien")))
+
+(def- resolve-lib-dir () -> str !fs-ro
+  (cond
+    ((sh/dir-p "lib") "lib")
+    (t "./build/lib")))
+
 (def xa-cli-main () -> i64 (!io !fs !exec)
   (let* ((aln0 (read-file "apps/hello_drive/app.aln"))
          (wasm0 (read-file "build/hello_drive.wasm"))
          (aml0 (read-file "apps/hello_drive/ui.aml"))
          (cheat (read-file "docs/ALIEN_LLM_CHEATSHEET.md"))
+         (alien-bin (resolve-alien-bin))
+         (lib-dir (resolve-lib-dir))
          (br0 (app/browser-new 800 500 101))
          (seed-addr (ds/b32-i2p-from-pubkey "alien-beaker-default-hello-drive"))
          (b0 (ds/drive-make-bundle "hello_drive" "0.1.0" seed-addr "" "" 1 (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0))
          (br1 (unw (app/browser-put-drive br0 b0 "alien-beaker-default-hello-drive")))
-         (mst0 (mcp/mcp-state-new br1 "./vendor/alien/build/alien" "./build/lib"
+         (mst0 (mcp/mcp-state-new br1 alien-bin lib-dir
                                   "build/desktop_work" "build/desktop_seed" cheat))
          (dst0 (unw (db/desktop-state-new mst0 7656))))
     (db/desktop-stdio-loop dst0 2000)))

@@ -29,7 +29,17 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
     public AlienBackendClient(string repoRoot, string? daemonPath = null)
     {
         _repoRoot = Path.GetFullPath(repoRoot);
-        _daemonPath = daemonPath ?? Path.Combine(_repoRoot, "build", "alien-beaker-desktopd");
+        _daemonPath = daemonPath ?? ResolveDaemonPath(_repoRoot);
+    }
+
+    public static string ResolveDaemonPath(string rootDir)
+    {
+        var exeName = OperatingSystem.IsWindows() ? "alien-beaker-desktopd.exe" : "alien-beaker-desktopd";
+        // 1. Installed standalone release layout (sibling to AlienBeaker.Desktop[.exe])
+        var sibling = Path.Combine(rootDir, exeName);
+        if (File.Exists(sibling)) return sibling;
+        // 2. Development repo checkout layout (`build/alien-beaker-desktopd[.exe]`)
+        return Path.Combine(rootDir, "build", exeName);
     }
 
     public bool IsRunning => _proc is { HasExited: false };

@@ -33,15 +33,23 @@ public partial class App : Application
     public static string ResolveRepoRoot()
     {
         var env = Environment.GetEnvironmentVariable("ALIEN_BEAKER_ROOT");
-        if (!string.IsNullOrWhiteSpace(env) && File.Exists(Path.Combine(env, "ALIEN_PIN.txt")))
+        if (!string.IsNullOrWhiteSpace(env) && Directory.Exists(env))
             return Path.GetFullPath(env);
 
+        var exeName = OperatingSystem.IsWindows() ? "alien-beaker-desktopd.exe" : "alien-beaker-desktopd";
+
+        // 1. Installed release bundle layout (daemon lives right next to AlienBeaker.Desktop[.exe])
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, exeName)))
+            return Path.GetFullPath(AppContext.BaseDirectory);
+
+        // 2. Dev repo checkout (walk up to ALIEN_PIN.txt)
         foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
         {
             var dir = new DirectoryInfo(start);
             while (dir is not null)
             {
-                if (File.Exists(Path.Combine(dir.FullName, "ALIEN_PIN.txt")))
+                if (File.Exists(Path.Combine(dir.FullName, "ALIEN_PIN.txt"))
+                    || File.Exists(Path.Combine(dir.FullName, exeName)))
                     return dir.FullName;
                 dir = dir.Parent;
             }

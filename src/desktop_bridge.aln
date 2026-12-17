@@ -1,0 +1,323 @@
+;;; src/desktop_bridge.aln -- Pure-Alien Stdio JSON-RPC 2.0 Backend Daemon for C# Avalonia Desktop Shell
+;;; Strictly zero-network in the GUI shell: Avalonia communicates ONLY over redirected stdin/stdout pipes
+;;; with this compiled zero-libc Alien binary (`build/alien-beaker-desktopd`).
+;;;
+;;; Exposes both standard MCP methods (`initialize`, `tools/list`, `tools/call`) AND first-class desktop
+;;; browser methods:
+;;;   - `desktop/list_drives`   : enumerate installed/forked `.b32.i2p` Beaker App Drives
+;;;   - `desktop/open_drive`    : verify SHA-256, run zero-import WASM `render_aml`, paint PNG, return AML + base64 PNG
+;;;   - `desktop/fork_drive`    : clone any drive into a fresh writable `.b32.i2p` drive with provenance
+;;;   - `desktop/prompt_mutate` : offline Q8_0+LoRA `local_llm` synthesis -> wasm32 compile -> sandbox -> PNG -> AOSOPFS1
+;;;   - `desktop/hot_reload`    : direct `.aln` compile -> sandbox verify -> hot-reload PNG -> AOSOPFS1 (or exact diagnostics)
+;;;   - `desktop/i2p_status`    : probe local loopback `127.0.0.1:7656` SAMv3 reachability (zero clearnet)
+
+(module desktop_bridge
+  (export DesktopState make-desktopstate desktopstate-mcp desktopstate-model desktopstate-sam-port
+          DesktopStepRes make-desktopstepres desktopstepres-state desktopstepres-reply
+          desktop-state-new desktop-handle-line desktop-stdio-loop
+          desktop-valid-b32? desktop-list-drives desktop-open-drive desktop-prompt-mutate)
+
+  (import result :as res)
+  (import json :as json)
+  (import jsonrpc :as rpc)
+  (import base64 :as b64)
+  (import sh :as sh)
+  (import drive_schema :as ds)
+  (import drive_store :as store)
+  (import host_caps :as hc)
+  (import browser_app :as app)
+  (import mcp_server :as mcp)
+  (import local_llm :as llm)
+
+  (struct DesktopState
+    (mcp mcp/McpState)
+    (model llm/LocalModel)
+    (sam-port i64))
+
+  (struct DesktopStepRes
+    (state DesktopState)
+    (reply str))
+
+  ;; --- Pure-Alien Validation & JSON Encoding Helpers ---
+
+  (def- b32-char? ((b i64)) -> bool
+    (or (and (fx>= b 97) (fx<= b 122))
+        (and (fx>= b 50) (fx<= b 55))))
+
+  (def- b32-prefix-ok? ((s0 str) (i i64)) -> bool
+    (if (fx>= i 52)
+      t
+      (if (b32-char? (byte s0 i))
+        (b32-prefix-ok? s0 (fx+ i 1))
+        nil)))
+
+  ;; Strict canonical 52-char RFC 4648 base32 + ".b32.i2p" validator (blocks http/https/IP/clearnet fail-closed).
+  (def desktop-valid-b32? ((addr str)) -> bool
+    (and (fx= (len addr) 60)
+         (equal (sub addr 52 60) ".b32.i2p")
+         (b32-prefix-ok? addr 0)))
+
+  (def- map-str-or ((m (map str any)) (k str) (dflt str)) -> str
+    (let ((v (get m k)))
+      (if (and (not (null v)) (stringp v)) v dflt)))
+
+  (def- bool-json ((b bool)) -> any
+    (if b (json/json-true) (json/json-false)))
+
+  ;; Initialize DesktopState with pure-Alien GGUF v3 Q8_0 model + `.b32.i2p` domain LoRA attached.
+  (def desktop-state-new ((mst mcp/McpState) (sam-port i64)) -> (res/Result DesktopState str)
+    (let* ((base-gguf (llm/local-llm-build-base-gguf))
+           (lora-gguf (llm/local-llm-build-lora-gguf "alien-wasm-ui" 8))
+           (lora-b32 (ds/b32-i2p-from-pubkey "lora-alien-wasm-ui-v0.2-pubkey")))
+      (match (llm/local-llm-load-gguf base-gguf)
+        ((res/Err e) (res/Err e))
+        ((res/Ok m0)
+         (match (llm/local-llm-attach-lora m0 lora-gguf lora-b32)
+           ((res/Err e) (res/Err e))
+           ((res/Ok m1) (res/Ok (make-desktopstate mst m1 sam-port))))))))
+
+  ;; --- Desktop RPC Implementations ---
+
+  (def- drive-writable? ((st store/DriveStore) (addr str)) -> bool
+    (let ((k (get (store/drivestore-keys st) addr)))
+      (and (not (null k)) (fx> (len k) 0))))
+
+  (def- collect-drive-objs ((ds-st store/DriveStore) (addrs (list str)) (acc (list any))) -> (list any)
+    (if (null addrs)
+      (reverse acc)
+      (let ((a (car addrs)))
+        (match (store/drive-store-get ds-st a)
+          ((res/Err _) (collect-drive-objs ds-st (cdr addrs) acc))
+          ((res/Ok b)
+           (let* ((m (ds/drivebundle-manifest b))
+                  (obj (map "drive_addr" (ds/drivemanifest-drive-addr m)
+                            "name" (ds/drivemanifest-name m)
+                            "version" (ds/drivemanifest-version m)
+                            "gen" (ds/drivemanifest-gen m)
+                            "parent_addr" (ds/drivemanifest-parent-addr m)
+                            "content_root" (ds/drivemanifest-content-root m)
+                            "caps_mask" (ds/drivemanifest-caps-mask m)
+                            "writable" (bool-json (drive-writable? ds-st a)))))
+             (collect-drive-objs ds-st (cdr addrs) (cons obj acc))))))))
+
+  (def- fill-vec-go ((xs (list any)) (dst !vec) (i i64)) -> vec
+    (if (null xs)
+      (let ((done dst)) done)
+      (fill-vec-go (cdr xs) (put dst i (car xs)) (fx+ i 1))))
+
+  (def- list-to-vec ((xs (list any))) -> vec
+    (let ((n (len xs)))
+      (if (fx= n 0) (vec) (fill-vec-go xs (vec-make n nil) 0))))
+
+  ;; 1. desktop/list_drives
+  (def desktop-list-drives ((dst DesktopState)) -> (map str any)
+    (let* ((br (mcp/mcpstate-browser (desktopstate-mcp dst)))
+           (ds-st (app/beakerbrowser-store br))
+           (addrs (store/drive-store-list ds-st))
+           (objs (collect-drive-objs ds-st addrs nil)))
+      (map "ok" (json/json-true)
+           "active_addr" (app/beakerbrowser-active-addr br)
+           "drives" (list-to-vec objs))))
+
+  ;; Helper: build rich open-tab payload from updated BeakerBrowser + DriveBundle.
+  (def- tab-snapshot-obj ((br app/BeakerBrowser) (b ds/DriveBundle) (compile-ms i64)) -> (map str any)
+    (let* ((m (ds/drivebundle-manifest b))
+           (addr (ds/drivemanifest-drive-addr m))
+           (png (app/beakerbrowser-last-png br))
+           (png-b64 (b64/base64-encode png)))
+      (map "ok" (json/json-true)
+           "drive_addr" addr
+           "name" (ds/drivemanifest-name m)
+           "version" (ds/drivemanifest-version m)
+           "gen" (ds/drivemanifest-gen m)
+           "parent_addr" (ds/drivemanifest-parent-addr m)
+           "content_root" (ds/drivemanifest-content-root m)
+           "caps_mask" (ds/drivemanifest-caps-mask m)
+           "writable" (bool-json (drive-writable? (app/beakerbrowser-store br) addr))
+           "aml" (app/beakerbrowser-active-aml br)
+           "app_aln" (ds/drivebundle-app-aln b)
+           "wasm_bytes" (len (ds/drivebundle-app-wasm b))
+           "fuel_used" (app/beakerbrowser-last-fuel br)
+           "compile_ms" compile-ms
+           "png_bytes" (len png)
+           "png_b64" png-b64
+           "kv_count" (len (map-keys (app/beakerbrowser-drive-kv br)))
+           "outbox_count" (len (app/beakerbrowser-i2p-outbox br)))))
+
+  ;; 2. desktop/open_drive(drive_addr, event_input)
+  (def desktop-open-drive ((dst DesktopState) (addr str) (ev str) (ts i64))
+      -> (res/Result (pair DesktopState (map str any)) str)
+    (if (not (desktop-valid-b32? addr))
+      (res/Err (cat "ERR_CLEARNET_DENIED: only canonical 52-char .b32.i2p drives are allowed (got: " addr ")"))
+      (let* ((mst (desktopstate-mcp dst))
+             (br (mcp/mcpstate-browser mst)))
+        (match (app/browser-load-drive br addr ev ts)
+          ((res/Err e) (res/Err e))
+          ((res/Ok br1)
+           (match (store/drive-store-get (app/beakerbrowser-store br1) addr)
+             ((res/Err e) (res/Err e))
+             ((res/Ok b)
+              (let* ((mst1 (mcp/make-mcpstate br1 (mcp/mcpstate-alien-bin mst) (mcp/mcpstate-lib-dir mst)
+                                              (mcp/mcpstate-work-dir mst) (mcp/mcpstate-seed-dir mst)
+                                              (mcp/mcpstate-cheatsheet mst) (mcp/mcpstate-seq mst)))
+                     (dst1 (make-desktopstate mst1 (desktopstate-model dst) (desktopstate-sam-port dst))))
+                (res/Ok (cons dst1 (tab-snapshot-obj br1 b 0)))))))))))
+
+  ;; 3. desktop/fork_drive(src_addr, new_name, key_seed, event_input)
+  (def- desktop-fork-drive ((dst DesktopState) (src-addr str) (new-name str) (key-seed str)
+                            (ev str) (ts i64))
+      -> (res/Result (pair DesktopState (map str any)) str)
+    (if (not (desktop-valid-b32? src-addr))
+      (res/Err (cat "ERR_CLEARNET_DENIED: fork source must be canonical .b32.i2p (got: " src-addr ")"))
+      (let ((mst (desktopstate-mcp dst)))
+        (match (mcp/mcp-fork-drive mst src-addr new-name key-seed)
+          ((res/Err e) (res/Err e))
+          ((res/Ok sr)
+           (let* ((mst1 (mcp/mcpstepres-state sr))
+                  (parsed (json/parse (mcp/mcpstepres-reply sr)))
+                  (fork-addr (if (and (car parsed) (mapp (cdr parsed)))
+                               (map-str-or (cdr parsed) "fork_addr" "")
+                               ""))
+                  (dst1 (make-desktopstate mst1 (desktopstate-model dst) (desktopstate-sam-port dst))))
+             (if (fx= (len fork-addr) 0)
+               (res/Err "ERR_FORK_PARSE: could not read forked drive address")
+               (desktop-open-drive dst1 fork-addr ev ts))))))))
+
+  ;; 4. desktop/hot_reload(drive_addr, new_aln, event_input)
+  (def- desktop-hot-reload ((dst DesktopState) (addr str) (new-aln str) (ver str)
+                            (ev str) (ts i64))
+      -> (res/Result (pair DesktopState (map str any)) str) (!io !fs !exec)
+    (if (not (desktop-valid-b32? addr))
+      (res/Err (cat "ERR_CLEARNET_DENIED: hot_reload target must be canonical .b32.i2p (got: " addr ")"))
+      (let ((mst (desktopstate-mcp dst)))
+        (match (mcp/mcp-hot-reload-and-seed mst addr ver new-aln "" ev ts)
+          ((res/Err e) (res/Err e))
+          ((res/Ok sr)
+           (let* ((mst1 (mcp/mcpstepres-state sr))
+                  (dst1 (make-desktopstate mst1 (desktopstate-model dst) (desktopstate-sam-port dst)))
+                  (p (json/parse (mcp/mcpstepres-reply sr))))
+             (if (not (and (car p) (mapp (cdr p))))
+               (res/Err (cat "ERR_HOT_RELOAD_REPLY: " (mcp/mcpstepres-reply sr)))
+               (let* ((rmap (cdr p))
+                      (okv (get rmap "ok")))
+                 (if (not (equal okv (json/json-true)))
+                   (res/Ok (cons dst1 rmap))
+                   (let ((br1 (mcp/mcpstate-browser mst1))
+                         (cms (let ((v (get rmap "compile_ms"))) (if (fixnump v) v 0))))
+                     (match (store/drive-store-get (app/beakerbrowser-store br1) addr)
+                       ((res/Err e) (res/Err e))
+                       ((res/Ok b)
+                        (let ((snap (tab-snapshot-obj br1 b cms)))
+                          (res/Ok (cons dst1 (put snap "seeded_dir"
+                                                  (map-str-or rmap "seeded_dir" "")))))))))))))))))
+
+  ;; 5. desktop/prompt_mutate(drive_addr, prompt, event_input)
+  ;;    Runs pure-Alien offline `local_llm` Q8_0+LoRA synthesis -> real wasm32 compile -> sandbox -> PNG -> AOSOPFS1!
+  (def desktop-prompt-mutate ((dst DesktopState) (addr str) (prompt str) (ev str) (ts i64))
+      -> (res/Result (pair DesktopState (map str any)) str) (!io !fs !exec)
+    (if (not (desktop-valid-b32? addr))
+      (res/Err (cat "ERR_CLEARNET_DENIED: prompt_mutate target must be canonical .b32.i2p (got: " addr ")"))
+      (let* ((mst (desktopstate-mcp dst))
+             (br (mcp/mcpstate-browser mst)))
+        (match (store/drive-store-get (app/beakerbrowser-store br) addr)
+          ((res/Err e) (res/Err e))
+          ((res/Ok prev-b)
+           (let* ((app-name (ds/drivemanifest-name (ds/drivebundle-manifest prev-b)))
+                  (syn (llm/local-llm-synthesize-aln (desktopstate-model dst) prompt app-name))
+                  (sr (car syn))
+                  (gen-aln (cdr syn)))
+             (match (desktop-hot-reload dst addr gen-aln "0.2.0-vibe" ev ts)
+               ((res/Err e) (res/Err e))
+               ((res/Ok res-pair)
+                (let* ((dst1 (car res-pair))
+                       (obj0 (cdr res-pair))
+                       (obj1 (put (put (put obj0 "template" (llm/scoreresult-template-name sr))
+                                       "used_lora" (bool-json (llm/scoreresult-used-lora sr)))
+                                  "lora_addr" (llm/scoreresult-lora-addr sr))))
+                  (res/Ok (cons dst1 obj1)))))))))))
+
+  ;; 6. desktop/i2p_status -- non-blocking probe of loopback 127.0.0.1:<sam-port> (zero clearnet!).
+  (def- desktop-i2p-status ((dst DesktopState)) -> (map str any) (!io !exec)
+    (let* ((port (desktopstate-sam-port dst))
+           (cmd (list "bash" "-c" (cat "timeout 0.25 bash -c 'exec 3<>/dev/tcp/127.0.0.1/" (str port) "' 2>/dev/null")))
+           (tr (sh/exec-timed cmd nil))
+           (rc (at tr 0)))
+      (map "ok" (json/json-true)
+           "sam_host" "127.0.0.1"
+           "sam_port" port
+           "sam_reachable" (bool-json (fx= rc 0))
+           "clearnet_policy" "DENIED")))
+
+  ;; --- Top-Level JSON-RPC 2.0 Router (Desktop + MCP Unified) ---
+
+  (def desktop-handle-line ((dst DesktopState) (line str) (ts i64)) -> DesktopStepRes (!io !fs !exec)
+    (let ((parsed (rpc/parse-frame line)))
+      (if (not (car parsed))
+        (let* ((err (cdr parsed))
+               (code (get err "code"))
+               (msg (get err "message"))
+               (eid (get err "id")))
+          (make-desktopstepres dst (rpc/encode-error eid code msg)))
+        (let* ((fr (cdr parsed))
+               (kind (get fr "kind")))
+          (cond
+            ((equal kind 'notification) (make-desktopstepres dst ""))
+            ((not (equal kind 'request))
+             (make-desktopstepres dst (rpc/encode-error (json/json-null) (rpc/err-invalid-request) "expected JSON-RPC request")))
+            (t
+             (let* ((id (get fr "id"))
+                    (meth (get fr "method"))
+                    (raw-p (get fr "params"))
+                    (params (if (and (not (null raw-p)) (mapp raw-p)) raw-p (map))))
+               (cond
+                 ((equal meth "desktop/list_drives")
+                  (make-desktopstepres dst (rpc/encode-result id (desktop-list-drives dst))))
+                 ((equal meth "desktop/i2p_status")
+                  (make-desktopstepres dst (rpc/encode-result id (desktop-i2p-status dst))))
+                 ((equal meth "desktop/open_drive")
+                  (let ((addr (map-str-or params "drive_addr" ""))
+                        (ev (map-str-or params "event_input" "desktop-open")))
+                    (match (desktop-open-drive dst addr ev ts)
+                      ((res/Ok pr) (make-desktopstepres (car pr) (rpc/encode-result id (cdr pr))))
+                      ((res/Err e) (make-desktopstepres dst (rpc/encode-error id -32001 e))))))
+                 ((equal meth "desktop/fork_drive")
+                  (let ((src (map-str-or params "src_addr" ""))
+                        (nm (map-str-or params "new_name" ""))
+                        (ks (map-str-or params "key_seed" ""))
+                        (ev (map-str-or params "event_input" "desktop-fork")))
+                    (match (desktop-fork-drive dst src nm ks ev ts)
+                      ((res/Ok pr) (make-desktopstepres (car pr) (rpc/encode-result id (cdr pr))))
+                      ((res/Err e) (make-desktopstepres dst (rpc/encode-error id -32002 e))))))
+                 ((equal meth "desktop/hot_reload")
+                  (let ((addr (map-str-or params "drive_addr" ""))
+                        (aln (map-str-or params "new_aln" ""))
+                        (ver (map-str-or params "new_version" "0.2.0-edit"))
+                        (ev (map-str-or params "event_input" "desktop-edit")))
+                    (match (desktop-hot-reload dst addr aln ver ev ts)
+                      ((res/Ok pr) (make-desktopstepres (car pr) (rpc/encode-result id (cdr pr))))
+                      ((res/Err e) (make-desktopstepres dst (rpc/encode-error id -32003 e))))))
+                 ((equal meth "desktop/prompt_mutate")
+                  (let ((addr (map-str-or params "drive_addr" ""))
+                        (prompt (map-str-or params "prompt" ""))
+                        (ev (map-str-or params "event_input" "desktop-vibe")))
+                    (match (desktop-prompt-mutate dst addr prompt ev ts)
+                      ((res/Ok pr) (make-desktopstepres (car pr) (rpc/encode-result id (cdr pr))))
+                      ((res/Err e) (make-desktopstepres dst (rpc/encode-error id -32004 e))))))
+                 (t
+                  ;; Delegate standard MCP requests (`initialize`, `tools/list`, `tools/call`) seamlessly!
+                  (let* ((msr (mcp/mcp-handle-line (desktopstate-mcp dst) line ts))
+                         (dst1 (make-desktopstate (mcp/mcpstepres-state msr) (desktopstate-model dst) (desktopstate-sam-port dst))))
+                    (make-desktopstepres dst1 (mcp/mcpstepres-reply msr))))))))))))
+
+  ;; Stdio JSON-RPC 2.0 daemon event loop for `build/alien-beaker-desktopd`.
+  (def desktop-stdio-loop ((dst DesktopState) (ts i64)) -> i64 (!io !fs !exec)
+    (let ((line (read-line)))
+      (if (null line)
+        0
+        (if (fx= (len line) 0)
+          (desktop-stdio-loop dst ts)
+          (let ((sr (desktop-handle-line dst line ts)))
+            (if (fx> (len (desktopstepres-reply sr)) 0)
+              (print (cat (desktopstepres-reply sr) "\n"))
+              nil)
+            (desktop-stdio-loop (desktopstepres-state sr) (fx+ ts 1))))))))

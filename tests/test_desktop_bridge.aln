@@ -1,0 +1,87 @@
+;;; tests/test_desktop_bridge.aln -- AD-T1 Gate: Pure-Alien Desktop JSON-RPC Daemon E2E
+;;; Verifies:
+;;;   1. `desktop/list_drives` returns seeded `.b32.i2p` drive
+;;;   2. `desktop/open_drive` blocks clearnet URL `https://example.com` fail-closed
+;;;   3. `desktop/open_drive` on valid `.b32.i2p` executes WASM `render_aml` -> returns AML + base64 PNG + fuel
+;;;   4. `desktop/fork_drive` clones into writable local `.b32.i2p` drive with provenance
+;;;   5. `desktop/prompt_mutate` ("dark theme encrypted i2p chat") synthesizes via Q8_0+LoRA -> compiles wasm32
+;;;      -> verifies sandbox -> repaints PNG -> persists crash-atomic AOSOPFS1 disk drive
+;;;   6. `desktop/hot_reload` with broken Alien code returns exact structured compiler diagnostics
+;;;   7. `desktop/i2p_status` reports loopback SAMv3 state with `clearnet_policy: DENIED`
+
+(import result :as res)
+(import str :as s)
+(import json :as json)
+(import drive_schema :as ds)
+(import host_caps :as hc)
+(import browser_app :as app)
+(import mcp_server :as mcp)
+(import desktop_bridge :as db)
+
+(def- (unw a) ((r (res/Result a str))) -> a
+  (match r ((res/Ok v) v) ((res/Err e) (error e))))
+
+(def- fail ((msg str)) -> i64 !io
+  (progn (print (cat "[FAIL] test_desktop_bridge: " msg "\n")) 1))
+
+(def xa-cli-main () -> i64 (!io !fs !exec)
+  (let* ((aln0 (read-file "apps/hello_drive/app.aln"))
+         (wasm0 (read-file "build/hello_drive.wasm"))
+         (aml0 (read-file "apps/hello_drive/ui.aml"))
+         (cheat (read-file "docs/ALIEN_LLM_CHEATSHEET.md"))
+         (br0 (app/browser-new 640 400 303))
+         (seed-addr (ds/b32-i2p-from-pubkey "desktop-bridge-seed-drive"))
+         (b0 (ds/drive-make-bundle "hello_drive" "0.1.0" seed-addr "" "" 1 (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0))
+         (br1 (unw (app/browser-put-drive br0 b0 "")))
+         (mst0 (mcp/mcp-state-new br1 "./vendor/alien/build/alien" "./build/lib"
+                                  "build/desktop_test_work" "build/desktop_test_seed" cheat))
+         (dst0 (unw (db/desktop-state-new mst0 7656)))
+         ;; 1. list_drives
+         (r1 (db/desktop-handle-line dst0 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"desktop/list_drives\",\"params\":{}}" 2000))
+         (ok1 (and (s/contains (db/desktopstepres-reply r1) seed-addr)
+                   (s/contains (db/desktopstepres-reply r1) "hello_drive")))
+         ;; 2. clearnet URL rejected fail-closed
+         (r2 (db/desktop-handle-line (db/desktopstepres-state r1)
+               "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"desktop/open_drive\",\"params\":{\"drive_addr\":\"https://example.com\"}}" 2001))
+         (ok2 (s/contains (db/desktopstepres-reply r2) "ERR_CLEARNET_DENIED"))
+         ;; 3. open_drive returns AML + base64 PNG + fuel
+         (r3 (db/desktop-handle-line (db/desktopstepres-state r2)
+               (cat "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"desktop/open_drive\",\"params\":{\"drive_addr\":\"" seed-addr "\",\"event_input\":\"hello-avalonia\"}}") 2002))
+         (ok3 (and (s/contains (db/desktopstepres-reply r3) "hello-avalonia")
+                   (s/contains (db/desktopstepres-reply r3) "\"png_b64\":\"iVBOR")))
+         ;; 4. fork_drive -> writable local fork
+         (r4 (db/desktop-handle-line (db/desktopstepres-state r3)
+               (cat "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"desktop/fork_drive\",\"params\":{\"src_addr\":\"" seed-addr "\",\"new_name\":\"avalonia_chat\",\"key_seed\":\"avalonia-fork-seed-1\"}}") 2003))
+         (fork-addr (ds/b32-i2p-from-pubkey "avalonia-fork-seed-1"))
+         (ok4 (and (s/contains (db/desktopstepres-reply r4) fork-addr)
+                   (s/contains (db/desktopstepres-reply r4) "\"writable\":true")))
+         ;; 5. prompt_mutate -> offline Q8_0+LoRA -> real wasm32 compile -> CAP-I2P-MSG + PNG
+         (r5 (db/desktop-handle-line (db/desktopstepres-state r4)
+               (cat "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"desktop/prompt_mutate\",\"params\":{\"drive_addr\":\"" fork-addr "\",\"prompt\":\"Build a dark theme encrypted i2p chat\",\"event_input\":\"peer-avalonia.b32.i2p\"}}") 2004))
+         (ok5 (and (s/contains (db/desktopstepres-reply r5) "CAP-I2P-MSG")
+                   (s/contains (db/desktopstepres-reply r5) "dark-encrypted-chat")
+                   (s/contains (db/desktopstepres-reply r5) "\"png_b64\":\"iVBOR")
+                   (s/contains (db/desktopstepres-reply r5) "\"gen\":2")))
+         ;; 6. hot_reload with broken code catches diagnostics cleanly
+         (r6 (db/desktop-handle-line (db/desktopstepres-state r5)
+               (cat "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"desktop/hot_reload\",\"params\":{\"drive_addr\":\"" fork-addr "\",\"new_aln\":\"(def broken () -> i64 nope_sym)\"}}") 2005))
+         (ok6 (and (s/contains (db/desktopstepres-reply r6) "\"ok\":false")
+                   (s/contains (db/desktopstepres-reply r6) "nope_sym")))
+         ;; 7. i2p_status reports clearnet_policy DENIED
+         (r7 (db/desktop-handle-line (db/desktopstepres-state r6)
+               "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"desktop/i2p_status\",\"params\":{}}" 2006))
+         (ok7 (s/contains (db/desktopstepres-reply r7) "\"clearnet_policy\":\"DENIED\"")))
+    (cond
+      ((not ok1) (fail (cat "list_drives failed: " (db/desktopstepres-reply r1))))
+      ((not ok2) (fail (cat "clearnet not denied: " (db/desktopstepres-reply r2))))
+      ((not ok3) (fail (cat "open_drive failed: " (db/desktopstepres-reply r3))))
+      ((not ok4) (fail (cat "fork_drive failed: " (db/desktopstepres-reply r4))))
+      ((not ok5) (fail (cat "prompt_mutate failed: " (db/desktopstepres-reply r5))))
+      ((not ok6) (fail (cat "broken hot_reload failed: " (db/desktopstepres-reply r6))))
+      ((not ok7) (fail (cat "i2p_status failed: " (db/desktopstepres-reply r7))))
+      (t
+       (progn
+         (print (cat "[PASS] AD-T1 DesktopBridge E2E: list_drives=OK | clearnet=DENIED | open_drive(AML+PNG)=OK | "
+                     "fork=" (sub fork-addr 0 14) "..b32.i2p | prompt_mutate(Q8_0+LoRA->wasm32->PNG)=OK | "
+                     "broken_diag=CAUGHT | i2p_status=OK\n"))
+         0)))))

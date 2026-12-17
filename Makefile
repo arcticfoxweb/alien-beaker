@@ -1,3 +1,4 @@
+SHELL := /usr/bin/env bash
 ALIEN_DIR := vendor/alien
 ALIEN_BIN := $(ALIEN_DIR)/build/alien
 ALIEN_RUN := $(ALIEN_DIR)/build/alien-run

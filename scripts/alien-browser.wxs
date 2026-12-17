@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="Alien Browser"
+           Language="1033"
+           Version="$(var.Version)"
+           Manufacturer="ArcticFoxWeb"
+           UpgradeCode="7B2E1E8C-9F4A-4C6D-B122-8E4B0A1F9C01">
+
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perUser"
+             Description="Alien Browser — Decentralized I2P WASM Browser and MCP Vibe-Compiler" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Alien Browser is already installed." />
+    <Media Id="1" Cabinet="alienbrowser.cab" EmbedCab="yes" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLDIR" Name="AlienBrowser">
+          <Directory Id="SHIMDIR" Name="shims" />
+          <Directory Id="BINDIR" Name="bin" />
+          <Directory Id="APPSDIR" Name="apps">
+            <Directory Id="HELLODIR" Name="hello_drive" />
+          </Directory>
+          <Directory Id="BUILDDIR" Name="build" />
+          <Directory Id="DOCSDIR" Name="docs" />
+          <Directory Id="SKILLSDIR" Name="skills">
+            <Directory Id="SKILLABDIR" Name="alien-browser">
+              <Directory Id="SKILLEXDIR" Name="examples" />
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="AppMenuFolder" Name="Alien Browser" />
+      </Directory>
+      <Directory Id="DesktopFolder" Name="Desktop" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="CmpCoreBins" Guid="4A8F0B11-3C21-4D87-A110-100000000001" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="FileAlienBrowserExe" Source="$(var.StageDir)/AlienBrowser.exe" />
+        <File Id="FileDesktopdExe" Source="$(var.StageDir)/alien-browser-desktopd.exe" />
+        <File Id="FileMcpExe" Source="$(var.StageDir)/alien-browser-mcp.exe" />
+        <RemoveFolder Id="RemInstallDir" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="SHIMDIR">
+      <Component Id="CmpShims" Guid="4A8F0B11-3C21-4D87-A110-100000000002" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="Shims" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="FileShimGui" Source="$(var.StageDir)/shims/alien-browser.cmd" />
+        <File Id="FileShimMcp" Source="$(var.StageDir)/shims/alien-browser-mcp.cmd" />
+        <RemoveFolder Id="RemShimDir" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="BINDIR">
+      <Component Id="CmpWslCompiler" Guid="4A8F0B11-3C21-4D87-A110-100000000003" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="Bin" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="FileAlienLinux" Source="$(var.StageDir)/bin/alien-linux" />
+        <File Id="FileAlienCompilerLinux" Source="$(var.StageDir)/bin/alien-compiler-linux" />
+        <File Id="FileAlienWasmCmd" Source="$(var.StageDir)/bin/alien-wasm.cmd" />
+        <RemoveFolder Id="RemBinDir" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="HELLODIR">
+      <Component Id="CmpHelloApp" Guid="4A8F0B11-3C21-4D87-A110-100000000004" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="HelloApp" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="FileHelloAln" Source="$(var.StageDir)/apps/hello_drive/app.aln" />
+        <File Id="FileHelloAml" Source="$(var.StageDir)/apps/hello_drive/ui.aml" />
+        <File Id="FileHelloManifest" Source="$(var.StageDir)/apps/hello_drive/manifest.json" />
+        <RemoveFolder Id="RemHelloDir" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="BUILDDIR">
+      <Component Id="CmpHelloWasm" Guid="4A8F0B11-3C21-4D87-A110-100000000005" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="HelloWasm" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="FileHelloWasm" Source="$(var.StageDir)/build/hello_drive.wasm" />
+        <RemoveFolder Id="RemBuildDir" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DOCSDIR">
+      <Component Id="CmpDocs" Guid="4A8F0B11-3C21-4D87-A110-100000000006" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="Docs" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="FileCheatsheet" Source="$(var.StageDir)/docs/ALIEN_LLM_CHEATSHEET.md" />
+        <RemoveFolder Id="RemDocsDir" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="SKILLABDIR">
+      <Component Id="CmpSkillMd" Guid="4A8F0B11-3C21-4D87-A110-100000000007" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="SkillPack" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="FileSkillMd" Source="$(var.StageDir)/skills/alien-browser/SKILL.md" />
+        <RemoveFolder Id="RemSkillAbDir" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="SKILLEXDIR">
+      <Component Id="CmpSkillExamples" Guid="4A8F0B11-3C21-4D87-A110-100000000008" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="SkillExamples" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="FileExChat" Source="$(var.StageDir)/skills/alien-browser/examples/dark_i2p_chat.aln" />
+        <File Id="FileExVault" Source="$(var.StageDir)/skills/alien-browser/examples/p2p_notes_vault.aln" />
+        <RemoveFolder Id="RemSkillExDir" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="AppMenuFolder">
+      <Component Id="CmpStartMenuShortcut" Guid="4A8F0B11-3C21-4D87-A110-100000000009" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="StartMenuAlienBrowser"
+                  Name="Alien Browser"
+                  Description="Decentralized I2P WASM Browser"
+                  Target="[INSTALLDIR]AlienBrowser.exe"
+                  WorkingDirectory="INSTALLDIR" />
+        <RemoveFolder Id="RemAppMenuFolder" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="CmpDesktopShortcut" Guid="4A8F0B11-3C21-4D87-A110-100000000010" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="DesktopAlienBrowser"
+                  Name="Alien Browser"
+                  Description="Decentralized I2P WASM Browser"
+                  Target="[INSTALLDIR]AlienBrowser.exe"
+                  WorkingDirectory="INSTALLDIR" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="MainFeature" Title="Alien Browser" Level="1">
+      <ComponentRef Id="CmpCoreBins" />
+      <ComponentRef Id="CmpShims" />
+      <ComponentRef Id="CmpWslCompiler" />
+      <ComponentRef Id="CmpHelloApp" />
+      <ComponentRef Id="CmpHelloWasm" />
+      <ComponentRef Id="CmpDocs" />
+      <ComponentRef Id="CmpSkillMd" />
+      <ComponentRef Id="CmpSkillExamples" />
+      <ComponentRef Id="CmpStartMenuShortcut" />
+      <ComponentRef Id="CmpDesktopShortcut" />
+    </Feature>
+  </Product>
+</Wix>

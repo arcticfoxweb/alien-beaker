@@ -9,7 +9,9 @@ A decentralized P2P WebAssembly app-net browser built on **Alien** (`alienlang/a
 curl -fsSL https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/install.sh | sh
 ```
 
-**Windows (`x64` PowerShell):**
+**Windows (`x64` — MSI Installer or PowerShell One-Liner):**
+- **MSI Installer (Double-Click, zero UAC admin prompt):** Download [`AlienBrowser-0.2.1-x64.msi`](https://github.com/arcticfoxweb/alien-browser/releases/latest) (installs to `%LOCALAPPDATA%\AlienBrowser`, creates Start Menu & Desktop shortcuts + clean Apps & Features uninstaller).
+- **PowerShell (`irm`):**
 ```powershell
 irm https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/install.ps1 | iex
 ```

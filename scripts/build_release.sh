@@ -8,10 +8,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SIGN_KEY="${ALIEN_RELEASE_KEY:-$HOME/.config/alien-beaker/release_ed25519}"
+VERSION="${ALIEN_RELEASE_VERSION:-0.2.1}"
 OUT_DIR="$ROOT/build/release"
 WINLINK="$ROOT/vendor/winlink"
 LLD_LINK="$WINLINK/usr/bin/lld-link-18"
 MLIB="$WINLINK/usr/x86_64-w64-mingw32/lib"
+MSITOOLS="$ROOT/vendor/msitools"
+WIXL="$MSITOOLS/usr/bin/wixl"
 
 if [ ! -f "$SIGN_KEY" ]; then
   echo "[ERR] Release signing key not found at $SIGN_KEY" >&2
@@ -90,7 +93,7 @@ nice -n 10 dotnet publish desktop/AlienBeaker.Desktop/AlienBeaker.Desktop.csproj
   -o "$OUT_DIR/pub-win" --nologo
 
 STAGE_WIN="$OUT_DIR/stage-win"
-mkdir -p "$STAGE_WIN/bin" "$STAGE_WIN/apps/hello_drive" "$STAGE_WIN/build" "$STAGE_WIN/docs" "$STAGE_WIN/lib" "$STAGE_WIN/skills"
+mkdir -p "$STAGE_WIN/bin" "$STAGE_WIN/shims" "$STAGE_WIN/apps/hello_drive" "$STAGE_WIN/build" "$STAGE_WIN/docs" "$STAGE_WIN/lib" "$STAGE_WIN/skills"
 cp "$OUT_DIR/pub-win/AlienBeaker.Desktop.exe" "$STAGE_WIN/AlienBrowser.exe"
 cp "$OUT_DIR/alien-browser-desktopd.exe" "$STAGE_WIN/alien-browser-desktopd.exe"
 cp "$OUT_DIR/alien-browser-mcp.exe" "$STAGE_WIN/alien-browser-mcp.exe"
@@ -100,6 +103,19 @@ cp apps/hello_drive/* "$STAGE_WIN/apps/hello_drive/"
 cp build/hello_drive.wasm "$STAGE_WIN/build/"
 cp docs/ALIEN_LLM_CHEATSHEET.md "$STAGE_WIN/docs/"
 cp -r skills/alien-browser "$STAGE_WIN/skills/"
+
+cat > "$STAGE_WIN/shims/alien-browser.cmd" <<'EOF'
+@echo off
+set "ALIEN_BROWSER_ROOT=%~dp0.."
+start "" "%~dp0..\AlienBrowser.exe" %*
+EOF
+
+cat > "$STAGE_WIN/shims/alien-browser-mcp.cmd" <<'EOF'
+@echo off
+pushd "%~dp0.."
+"%~dp0..\alien-browser-mcp.exe" --call xa-cli-main %*
+popd
+EOF
 
 cat > "$STAGE_WIN/bin/alien-wasm.cmd" <<'EOF'
 @echo off
@@ -122,15 +138,26 @@ with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
             zf.write(p, p.relative_to(src).as_posix())
 PY
 
+MSI_NAME="AlienBrowser-${VERSION}-x64.msi"
+if [ -x "$WIXL" ]; then
+  echo "[4b/5] Building native Windows Installer (${MSI_NAME}) via wixl..."
+  LD_LIBRARY_PATH="$MSITOOLS/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  XDG_DATA_DIRS="$MSITOOLS/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
+    "$WIXL" -a x64 -D "Version=${VERSION}" -D "StageDir=${STAGE_WIN}" \
+      -o "$OUT_DIR/$MSI_NAME" "$ROOT/scripts/alien-browser.wxs"
+fi
+
 echo "[5/5] Generating SHA256SUMS.txt & signing with Ed25519 release key..."
 (
   cd "$OUT_DIR"
-  sha256sum alien-browser-linux-x64.tar.gz alien-browser-win-x64.zip > SHA256SUMS.txt
+  TARGETS="alien-browser-linux-x64.tar.gz alien-browser-win-x64.zip"
+  if [ -f "$MSI_NAME" ]; then TARGETS="$TARGETS $MSI_NAME"; fi
+  sha256sum $TARGETS > SHA256SUMS.txt
   ssh-keygen -Y sign -f "$SIGN_KEY" -n alien-beaker-release SHA256SUMS.txt
   ssh-keygen -Y verify -f "$ROOT/RELEASE_SIGNING_KEY.pub" -I release@alien-beaker -n alien-beaker-release -s SHA256SUMS.txt.sig < SHA256SUMS.txt
   cp "$ROOT/RELEASE_SIGNING_KEY.pub" "$OUT_DIR/RELEASE_SIGNING_KEY.pub"
   cp "$ROOT/build/desktop_welcome.png" "$OUT_DIR/desktop_welcome.png"
   cp "$ROOT/build/desktop_preview.png" "$OUT_DIR/desktop_preview.png"
-  ls -lh alien-browser-linux-x64.tar.gz alien-browser-win-x64.zip SHA256SUMS.txt SHA256SUMS.txt.sig
+  ls -lh $TARGETS SHA256SUMS.txt SHA256SUMS.txt.sig
   cat SHA256SUMS.txt
 )

@@ -10,7 +10,7 @@ curl -fsSL https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/ins
 ```
 
 **Windows (`x64` — MSI Installer or PowerShell One-Liner):**
-- **MSI Installer (Double-Click, zero UAC admin prompt):** Download [`AlienBrowser-0.2.3-x64.msi`](https://github.com/arcticfoxweb/alien-browser/releases/latest) (installs to `%LOCALAPPDATA%\AlienBrowser`, creates Start Menu & Desktop shortcuts + clean Apps & Features uninstaller).
+- **MSI Installer (Double-Click, zero UAC admin prompt):** Download [`AlienBrowser-0.2.4-x64.msi`](https://github.com/arcticfoxweb/alien-browser/releases/latest) (installs to `%LOCALAPPDATA%\AlienBrowser`, creates Start Menu & Desktop shortcuts + clean Apps & Features uninstaller).
 - **PowerShell (`irm`):**
 ```powershell
 irm https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/install.ps1 | iex

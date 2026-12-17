@@ -61,8 +61,7 @@
     <DirectoryRef Id="BINDIR">
       <Component Id="CmpWslCompiler" Guid="4A8F0B11-3C21-4D87-A110-100000000003" Win64="yes">
         <RegistryValue Root="HKCU" Key="Software\ArcticFoxWeb\AlienBrowser" Name="Bin" Type="integer" Value="1" KeyPath="yes" />
-        <File Id="FileAlienLinux" Source="$(var.StageDir)/bin/alien-linux" />
-        <File Id="FileAlienCompilerLinux" Source="$(var.StageDir)/bin/alien-compiler-linux" />
+        <File Id="FileAlienWasmcExe" Source="$(var.StageDir)/bin/alien-wasmc.exe" />
         <File Id="FileAlienWasmCmd" Source="$(var.StageDir)/bin/alien-wasm.cmd" />
         <RemoveFolder Id="RemBinDir" On="uninstall" />
       </Component>

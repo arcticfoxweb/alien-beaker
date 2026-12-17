@@ -267,10 +267,11 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Windows-native compile bridge: Alien's Win64 PAL currently stubs `posix_spawn`, so on Windows the
-    /// C# host invokes the bundled local `bin/alien-wasm.cmd` (WSL2) directly (`UseShellExecute = false`, zero network),
-    /// then feeds the resulting wasm32 bytes into `desktop/apply_compiled_wasm` inside `alien-browser-desktopd.exe`
-    /// for zero-import WASM sandbox verification, PNG rendering, and crash-atomic AOSOPFS1 persistence.
+    /// Windows-native compile bridge: invokes the bundled native Win64 PE32+ `bin/alien-wasmc.exe`
+    /// directly (`UseShellExecute = false`, zero WSL2, zero cmd.exe, zero clearnet), falling back to
+    /// `bin/alien-wasm.cmd` only if the native binary is absent. Feeds the resulting zero-import `.wasm`
+    /// bytes into `desktop/apply_compiled_wasm` inside `alien-browser-desktopd.exe` for sandbox verification,
+    /// PNG rendering, and crash-atomic AOSOPFS1 persistence.
     /// </summary>
     private async Task<TabSnapshotPayload> HotReloadWindowsAsync(
         string driveAddr,
@@ -288,49 +289,76 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
         var outAbs = Path.Combine(_repoRoot, "build", "desktop_work", $"win_app_{seq}.wasm");
         await File.WriteAllTextAsync(srcAbs, newAln, new UTF8Encoding(false), ct).ConfigureAwait(false);
 
+        var nativeWasmc = Path.Combine(_repoRoot, "bin", "alien-wasmc.exe");
         var cmdShim = Path.Combine(_repoRoot, "bin", "alien-wasm.cmd");
-        if (!File.Exists(cmdShim))
+        var sw = Stopwatch.StartNew();
+        ProcessStartInfo psi;
+
+        if (File.Exists(nativeWasmc))
+        {
+            psi = new ProcessStartInfo
+            {
+                FileName = nativeWasmc,
+                WorkingDirectory = _repoRoot,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("--");
+            psi.ArgumentList.Add("--target");
+            psi.ArgumentList.Add("wasm32-unknown-unknown");
+            psi.ArgumentList.Add("-O1");
+            psi.ArgumentList.Add("--wasm-embedded");
+            psi.ArgumentList.Add("--strict-types");
+            psi.ArgumentList.Add("--file");
+            psi.ArgumentList.Add(srcRel);
+            psi.ArgumentList.Add("--out-obj");
+            psi.ArgumentList.Add(outRel);
+        }
+        else if (File.Exists(cmdShim))
+        {
+            var libAbs = Path.Combine(_repoRoot, "lib");
+            if (!Directory.Exists(libAbs) && !Directory.Exists(Path.Combine(_repoRoot, "build", "lib")))
+            {
+                Directory.CreateDirectory(libAbs);
+            }
+            var libRel = Directory.Exists(libAbs) ? "lib" : "build/lib";
+            psi = new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                WorkingDirectory = _repoRoot,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("/c");
+            psi.ArgumentList.Add(cmdShim);
+            psi.ArgumentList.Add("--target");
+            psi.ArgumentList.Add("wasm32-web");
+            psi.ArgumentList.Add("-O1");
+            psi.ArgumentList.Add("--wasm-embedded");
+            psi.ArgumentList.Add("--strict-types");
+            psi.ArgumentList.Add("--lib-dir");
+            psi.ArgumentList.Add(libRel);
+            psi.ArgumentList.Add("--file");
+            psi.ArgumentList.Add(srcRel);
+            psi.ArgumentList.Add("--out-obj");
+            psi.ArgumentList.Add(outRel);
+        }
+        else
         {
             return new TabSnapshotPayload
             {
                 Ok = false,
                 Stage = "compile",
-                Diagnostics = "Local wasm32 compiler shim `bin/alien-wasm.cmd` not found.",
+                Diagnostics = "Local wasm32 compiler `bin/alien-wasmc.exe` not found.",
             };
         }
 
-        var libAbs = Path.Combine(_repoRoot, "lib");
-        if (!Directory.Exists(libAbs) && !Directory.Exists(Path.Combine(_repoRoot, "build", "lib")))
-        {
-            Directory.CreateDirectory(libAbs);
-        }
-        var libRel = Directory.Exists(libAbs) ? "lib" : "build/lib";
-        var sw = Stopwatch.StartNew();
-        var psi = new ProcessStartInfo
-        {
-            FileName = "cmd.exe",
-            WorkingDirectory = _repoRoot,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("/c");
-        psi.ArgumentList.Add(cmdShim);
-        psi.ArgumentList.Add("--target");
-        psi.ArgumentList.Add("wasm32-web");
-        psi.ArgumentList.Add("-O1");
-        psi.ArgumentList.Add("--wasm-embedded");
-        psi.ArgumentList.Add("--strict-types");
-        psi.ArgumentList.Add("--lib-dir");
-        psi.ArgumentList.Add(libRel);
-        psi.ArgumentList.Add("--file");
-        psi.ArgumentList.Add(srcRel);
-        psi.ArgumentList.Add("--out-obj");
-        psi.ArgumentList.Add(outRel);
-
         using var cproc = Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start bin/alien-wasm.cmd.");
+            ?? throw new InvalidOperationException("Failed to start local wasm32 compiler.");
         var stdoutTask = cproc.StandardOutput.ReadToEndAsync(ct);
         var stderrTask = cproc.StandardError.ReadToEndAsync(ct);
         await cproc.WaitForExitAsync(ct).ConfigureAwait(false);

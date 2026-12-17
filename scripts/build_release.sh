@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SIGN_KEY="${ALIEN_RELEASE_KEY:-$HOME/.config/alien-beaker/release_ed25519}"
-VERSION="${ALIEN_RELEASE_VERSION:-0.2.3}"
+VERSION="${ALIEN_RELEASE_VERSION:-0.2.4}"
 OUT_DIR="$ROOT/build/release"
 WINLINK="$ROOT/vendor/winlink"
 LLD_LINK="$WINLINK/usr/bin/lld-link-18"
@@ -87,7 +87,9 @@ nice -n 10 ./vendor/alien/build/alien --target win64 --lib-dir build/lib -O1 \
   "$OUT_DIR/win64_entry.obj" "$OUT_DIR/mcp.win64.obj" \
   "$MLIB/libkernel32.a" "$MLIB/libws2_32.a" "$MLIB/libbcrypt.a"
 
-file "$OUT_DIR/alien-browser-desktopd.exe" "$OUT_DIR/alien-browser-mcp.exe"
+python3 scripts/build_win_wasmc.py "$OUT_DIR/alien-wasmc.exe"
+
+file "$OUT_DIR/alien-browser-desktopd.exe" "$OUT_DIR/alien-browser-mcp.exe" "$OUT_DIR/alien-wasmc.exe"
 
 echo "[4/5] Publishing Avalonia Windows x64 single-file GUI & staging zip..."
 nice -n 10 dotnet publish desktop/AlienBeaker.Desktop/AlienBeaker.Desktop.csproj \
@@ -100,8 +102,7 @@ mkdir -p "$STAGE_WIN/bin" "$STAGE_WIN/shims" "$STAGE_WIN/apps/hello_drive" "$STA
 cp "$OUT_DIR/pub-win/AlienBeaker.Desktop.exe" "$STAGE_WIN/AlienBrowser.exe"
 cp "$OUT_DIR/alien-browser-desktopd.exe" "$STAGE_WIN/alien-browser-desktopd.exe"
 cp "$OUT_DIR/alien-browser-mcp.exe" "$STAGE_WIN/alien-browser-mcp.exe"
-cp vendor/alien/build/alien "$STAGE_WIN/bin/alien-linux"
-cp vendor/alien/build/alien-compiler "$STAGE_WIN/bin/alien-compiler-linux"
+cp "$OUT_DIR/alien-wasmc.exe" "$STAGE_WIN/bin/alien-wasmc.exe"
 cp apps/hello_drive/* "$STAGE_WIN/apps/hello_drive/"
 cp build/hello_drive.wasm "$STAGE_WIN/build/"
 cp docs/ALIEN_LLM_CHEATSHEET.md "$STAGE_WIN/docs/"
@@ -122,24 +123,19 @@ EOF
 
 cat > "$STAGE_WIN/bin/alien-wasm.cmd" <<'EOF'
 @echo off
-where wsl >nul 2>&1
-if errorlevel 1 (
-  echo [ERR] Live .aln -^> .wasm compilation on Windows requires WSL2 (run: wsl --install). 1>&2
-  exit /b 1
-)
-wsl -- ./bin/alien-linux %*
+"%~dp0alien-wasmc.exe" -- %*
 EOF
 
-# Live Wine64 execution smoke test on the staged Windows bundle before zipping/packaging MSI!
+# Live Wine64 execution smoke test on the staged Windows bundle (including REAL Agent prompt -> native alien-wasmc.exe -> WASM sandbox -> PNG!)
 if command -v podman >/dev/null 2>&1 && podman image exists localhost/alien-wine:latest 2>/dev/null; then
-  echo "[4a/5] Running LIVE Wine64 E2E smoke test on staged Windows x64 daemons..."
+  echo "[4a/5] Running LIVE Wine64 E2E smoke test (desktopd + native alien-wasmc.exe Agent compile + mcp)..."
   python3 - "$STAGE_WIN" <<'PY'
 import base64, json, shutil, subprocess, sys
 from pathlib import Path
 
 stage = Path(sys.argv[1]).resolve()
-wasm_b64 = base64.b64encode((stage / "build/hello_drive.wasm").read_bytes()).decode("ascii")
-aln_src = (stage / "apps/hello_drive/app.aln").read_text()
+work = stage / "build" / "desktop_work"
+work.mkdir(parents=True, exist_ok=True)
 
 proc = subprocess.Popen(
     ["podman", "run", "--rm", "-i", "-v", f"{stage}:/app:Z", "-w", "/app",
@@ -148,7 +144,7 @@ proc = subprocess.Popen(
 )
 
 def rpc(req_id, method, params=None):
-    frame = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}) + "\n"
+    frame = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}) + "\r\n"
     proc.stdin.write(frame)
     proc.stdin.flush()
     while True:
@@ -168,13 +164,32 @@ r3 = rpc(3, "desktop/open_drive", {"drive_addr": seed_addr, "event_input": "win6
 assert r3["result"]["ok"] is True and r3["result"]["png_b64"].startswith("iVBOR")
 r4 = rpc(4, "desktop/fork_drive", {"src_addr": seed_addr, "new_name": "win_smoke", "key_seed": "win-rel-seed"})
 fork_addr = r4["result"]["drive_addr"]
-r5 = rpc(5, "desktop/synthesize_prompt", {"drive_addr": fork_addr, "prompt": "dark encrypted i2p chat"})
+
+# REAL END-TO-END WINDOWS AGENT FLOW: synthesize_prompt -> native bin/alien-wasmc.exe -> apply_compiled_wasm!
+r5 = rpc(5, "desktop/synthesize_prompt", {"drive_addr": fork_addr, "prompt": "Build a dark theme encrypted i2p chat"})
 assert r5["result"]["ok"] is True and r5["result"]["used_lora"] is True
+gen_aln = r5["result"]["app_aln"]
+(work / "win_smoke_app.aln").write_text(gen_aln)
+
+cproc = subprocess.run(
+    ["podman", "run", "--rm", "-v", f"{stage}:/app:Z", "-w", "/app",
+     "localhost/alien-wine:latest", "wine64", "/app/bin/alien-wasmc.exe",
+     "--", "--target", "wasm32-unknown-unknown", "-O1", "--wasm-embedded", "--strict-types",
+     "--file", "build/desktop_work/win_smoke_app.aln", "--out-obj", "build/desktop_work/win_smoke_app.wasm"],
+    capture_output=True, text=True, timeout=60
+)
+assert cproc.returncode == 0, f"Win64 alien-wasmc.exe failed: rc={cproc.returncode} err={cproc.stderr!r}"
+compiled_wasm = (work / "win_smoke_app.wasm").read_bytes()
+assert len(compiled_wasm) > 10000 and compiled_wasm[:4] == b"\x00asm"
+wasm_b64 = base64.b64encode(compiled_wasm).decode("ascii")
+
 r6 = rpc(6, "desktop/apply_compiled_wasm", {
-    "drive_addr": fork_addr, "new_version": "0.2.3", "new_aln": aln_src,
-    "wasm_b64": wasm_b64, "compile_ms": 12, "event_input": "win64-apply-smoke"
+    "drive_addr": fork_addr, "new_version": "0.2.4", "new_aln": gen_aln,
+    "wasm_b64": wasm_b64, "compile_ms": 120, "event_input": "win64-agent-live"
 })
-assert r6["result"]["ok"] is True and r6["result"]["gen"] == 2 and r6["result"]["png_b64"].startswith("iVBOR")
+assert r6["result"]["ok"] is True and r6["result"]["gen"] == 2
+assert "CAP-I2P-MSG" in r6["result"]["aml"] and r6["result"]["png_b64"].startswith("iVBOR")
+
 r7 = rpc(7, "desktop/new_tab", {"drive_addr": seed_addr, "title": "WinTab2", "event_input": "win64-newtab"})
 assert r7["result"]["ok"] is True and r7["result"]["shell_tab_count"] >= 2
 r8 = rpc(8, "desktop/switch_tab", {"tab_idx": 0, "drive_addr": seed_addr, "event_input": "win64-swtab"})
@@ -187,13 +202,13 @@ assert proc.wait(timeout=10) == 0
 mcp = subprocess.run(
     ["podman", "run", "--rm", "-i", "-v", f"{stage}:/app:Z", "-w", "/app",
      "localhost/alien-wine:latest", "wine64", "/app/alien-browser-mcp.exe"],
-    input='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n',
+    input='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\r\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\r\n',
     capture_output=True, text=True, timeout=20
 )
 assert mcp.returncode == 0 and "alien-browser-mcp" in mcp.stdout and "hot_reload_and_seed" in mcp.stdout
-# Clean up smoke-test drive writes before packaging the zip/MSI
 shutil.rmtree(stage / "build" / "drives", ignore_errors=True)
-print(f"[PASS] Standalone Windows x64 release bundle LIVE Wine64 smoke test OK (seed={seed_addr})")
+shutil.rmtree(stage / "build" / "desktop_work", ignore_errors=True)
+print(f"[PASS] Standalone Windows x64 LIVE Wine64 E2E OK (Agent synthesized -> native alien-wasmc.exe compiled {len(compiled_wasm)} B .wasm -> PNG + AOSOPFS1 + 8-slot tabs + MCP!)")
 PY
 fi
 

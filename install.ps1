@@ -113,10 +113,20 @@ popd
         $env:Path = "$env:Path;$ShimDir"
     }
 
+    # Install portable Agent Skill Pack for local AI agents (%USERPROFILE%\.agents\skills\alien-browser)
+    $SkillSrc = Join-Path $InstallDir "skills\alien-browser"
+    $SkillDst = Join-Path $env:USERPROFILE ".agents\skills\alien-browser"
+    if (Test-Path $SkillSrc) {
+        if (Test-Path $SkillDst) { Remove-Item -Recurse -Force $SkillDst }
+        New-Item -ItemType Directory -Path (Split-Path $SkillDst -Parent) -Force | Out-Null
+        Copy-Item -Recurse -Force $SkillSrc $SkillDst
+    }
+
     Write-Host ""
     Write-Host "[OK] Alien Browser installed to: $InstallDir" -ForegroundColor Green
     Write-Host "     Launch GUI:  alien-browser" -ForegroundColor White
     Write-Host "     MCP Server:  alien-browser-mcp" -ForegroundColor White
+    Write-Host "     Agent Skill: $SkillDst\SKILL.md" -ForegroundColor White
     Write-Host "     Note: For live in-app wasm32 compilation on Windows, WSL2 is auto-detected via bin\alien-wasm.cmd." -ForegroundColor DarkGray
 }
 finally {

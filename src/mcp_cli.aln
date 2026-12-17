@@ -37,7 +37,7 @@
          (b0 (ds/drive-make-bundle "welcome" "0.2.0" seed-addr "" "" 1 (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0))
          (br1 (unw (app/browser-put-drive br0 b0 "alien-browser-welcome-landing-v0.2")))
          (st0 (mcp/mcp-state-new br1 alien-bin lib-dir
-                                 "build/mcp_work" "build/mcp_seed" cheat)))
+                                 "build/mcp_work" "build/drives" cheat)))
     (mcp/mcp-stdio-loop st0 1000)))
 
 (def main () -> i64 (!io !fs !exec)

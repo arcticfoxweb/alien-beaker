@@ -14,11 +14,12 @@ curl -fsSL https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/ins
 irm https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/install.ps1 | iex
 ```
 
-Both installers verify the Ed25519 detached signature (`SHA256SUMS.txt.sig` against pinned `RELEASE_SIGNING_KEY.pub`) and SHA-256 checksum fail-closed before extracting.
+Both installers verify the Ed25519 detached signature (`SHA256SUMS.txt.sig` against pinned `RELEASE_SIGNING_KEY.pub`) and SHA-256 checksum fail-closed before extracting, and automatically install the portable **Agent Skill Pack** to `~/.agents/skills/alien-browser/SKILL.md` (compatible with Claude Code, Cursor, Windsurf, Codex, and Antigravity).
 
 ## Core Design
 - **Forkable Landing App (`apps/hello_drive/`):** First screen every user gets explains Alien Browser, tests live zero-import WASM events, and can be forked & rewritten immediately via the sidebar.
-- **Cursor-Style Agent Sidebar (`desktop/`):** Zero-network, zero-XAML-RCE **Avalonia 11 / `.NET 8`** desktop chrome with `Agent Chat` (auto-forks read-only apps, runs offline Q8_0+LoRA -> `wasm32` -> live hot-reload), `Source (.aln)` editor, `MCP Setup` config snippet, and `Native AML / Alien Pixels` render toggle.
+- **Cursor-Style Agent Sidebar + Live Disk Hot-Reload (`desktop/`):** Zero-network, zero-XAML-RCE **Avalonia 11 / `.NET 8`** desktop chrome with `Agent Chat`, `Source (.aln)` editor, `MCP Setup`, and a debounced `FileSystemWatcher` on `build/drives/` so external `alien-browser-mcp` edits or direct IDE saves (`Ctrl+S` on `app.aln`) **auto-compile to `wasm32` and live hot-reload the open window in ~100 ms**.
+- **Portable Agent Skill Pack (`skills/alien-browser/SKILL.md`):** Teaches any local LLM agent exact `--strict-types --wasm-embedded` Alien templates, whitelisted AML grammar, compiler pitfalls, and the 4-tool MCP dev loop, with verified starter apps in `skills/alien-browser/examples/`.
 - **Zero-Ambient-Authority Sandbox:** Guest `.wasm` applets execute inside Alien's fuel-metered `lib/wasm.aln` interpreter with **0** raw OS/socket/DNS imports — only 3 gated capabilities (`ui_patch_aml`, `drive_kv_rw`, `i2p_msg`).
 - **Transport:** Embedded `i2pd` sidecar (`127.0.0.1:7656` SAMv3) driven by a pure-Alien TCP client (`src/i2p_sam.aln`). Zero clearnet fallback.
 - **Storage & MCP:** Content-addressed `.b32.i2p` app drives persisted in dual-slot crash-atomic `AOSOPFS1` (CRC-32C), plus standalone `alien-browser-mcp` JSON-RPC 2.0 server for external LLMs (Claude Desktop, Cursor, Windsurf).

@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
 using AlienBeaker.Desktop.Backend;
 using AlienBeaker.Desktop.ViewModels;
 using AlienBeaker.Desktop.Views;
@@ -89,8 +92,8 @@ public sealed class HeadlessE2ETests
             Assert.Contains("Send Encrypted .b32.i2p DM", vm.ActiveTab.Aml);
             Assert.True(vm.ChatMessages.Count >= 5);
 
-            // Verify real AOSOPFS1 crash-atomic persistence on disk
-            var seededDir = Path.Combine(root, "build", "desktop_seed", forkAddr);
+            // Verify real AOSOPFS1 crash-atomic persistence on shared build/drives/ directory
+            var seededDir = Path.Combine(root, "build", "drives", forkAddr);
             Assert.True(Directory.Exists(seededDir), $"Expected AOSOPFS1 seed directory: {seededDir}");
             Assert.True(Directory.GetFiles(seededDir).Length >= 1);
 
@@ -135,10 +138,150 @@ public sealed class HeadlessE2ETests
             vm.SidebarTabIndex = 2;
             Assert.True(vm.IsMcpTabActive);
             Assert.Contains("alien-browser-mcp", vm.McpConfigSnippet);
+            Assert.Contains("SKILL.md", vm.SkillPackHint);
         }
         finally
         {
             win.Close();
         }
+    }
+
+    [AvaloniaFact]
+    public async Task ExternalMcpAndIdeDiskSave_AutomaticallyHotReloadOpenBrowserWindow()
+    {
+        var root = SecurityInvariantTests.FindRepoRoot();
+        await using var backend = new AlienBackendClient(root);
+        using var vm = new MainWindowViewModel(backend);
+        var win = new MainWindow(vm);
+        win.Show();
+
+        try
+        {
+            await vm.InitializeAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.NotNull(vm.ActiveTab);
+            var seedAddr = vm.ActiveTab!.DriveAddr;
+
+            // 1. Simulate an EXTERNAL user agent (Claude Code / Cursor) calling standalone `build/alien-beaker-mcp`
+            var mcpBin = Path.Combine(root, "build", "alien-beaker-mcp");
+            Assert.True(File.Exists(mcpBin), $"Missing MCP binary at {mcpBin}");
+
+            var skillChatAln = await File.ReadAllTextAsync(
+                Path.Combine(root, "skills", "alien-browser", "examples", "dark_i2p_chat.aln"));
+
+            // Fork & hot_reload_and_seed via separate external MCP process!
+            var mcpOut = await RunExternalMcpAsync(root, mcpBin,
+            [
+                JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0", id = 1, method = "tools/call",
+                    @params = new
+                    {
+                        name = "fork_drive",
+                        arguments = new { src_addr = seedAddr, new_name = "cursor_ext_app", key_seed = "ext-mcp-hotreload-key-1" },
+                    },
+                }),
+            ]);
+
+            using var forkDoc = JsonDocument.Parse(mcpOut[0]);
+            var forkText = forkDoc.RootElement.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+            using var forkInner = JsonDocument.Parse(forkText);
+            var extForkAddr = forkInner.RootElement.GetProperty("fork_addr").GetString()!;
+
+            // Now external MCP compiles & seeds dark_i2p_chat.aln -> writes build/drives/<extForkAddr>/slot_*.aosopfs!
+            await RunExternalMcpAsync(root, mcpBin,
+            [
+                JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0", id = 1, method = "tools/call",
+                    @params = new
+                    {
+                        name = "fork_drive",
+                        arguments = new { src_addr = seedAddr, new_name = "cursor_ext_app", key_seed = "ext-mcp-hotreload-key-1" },
+                    },
+                }),
+                JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0", id = 2, method = "tools/call",
+                    @params = new
+                    {
+                        name = "hot_reload_and_seed",
+                        arguments = new
+                        {
+                            drive_addr = extForkAddr,
+                            new_version = "0.2.1-cursor",
+                            new_aln = skillChatAln,
+                            event_input = "from-external-claude",
+                        },
+                    },
+                }),
+            ]);
+
+            // Wait up to 4s for the open window's FileSystemWatcher to auto-detect & live hot-reload!
+            var deadline = DateTime.UtcNow.AddSeconds(4);
+            while (DateTime.UtcNow < deadline)
+            {
+                Dispatcher.UIThread.RunJobs();
+                if (vm.ActiveTab?.DriveAddr == extForkAddr && vm.ActiveTab.Aml.Contains("Encrypted .b32.i2p Chat Room"))
+                    break;
+                await Task.Delay(50);
+            }
+
+            Assert.Equal(extForkAddr, vm.ActiveTab?.DriveAddr);
+            Assert.Contains("Encrypted .b32.i2p Chat Room", vm.ActiveTab!.Aml);
+            Assert.Contains(vm.ChatMessages, m => m.Body.Contains("Live hot-reloaded"));
+
+            // 2. Now simulate a human dev hitting Ctrl+S on `build/drives/<extForkAddr>/app.aln` in VS Code / Vim!
+            await Task.Delay(700); // allow internal ignore window to clear
+            var notesAln = await File.ReadAllTextAsync(
+                Path.Combine(root, "skills", "alien-browser", "examples", "p2p_notes_vault.aln"));
+            var diskAlnPath = Path.Combine(root, "build", "drives", extForkAddr, "app.aln");
+            await File.WriteAllTextAsync(diskAlnPath, notesAln);
+
+            deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                Dispatcher.UIThread.RunJobs();
+                if (vm.ActiveTab?.Aml.Contains("Private P2P Notes Vault") == true)
+                    break;
+                await Task.Delay(50);
+            }
+
+            Assert.True(vm.ActiveTab!.Aml.Contains("Private P2P Notes Vault"),
+                $"Expected Notes Vault AML; banner='{vm.BannerText}' telemetry='{vm.TelemetryText}' aml='{vm.ActiveTab.Aml[..Math.Min(120, vm.ActiveTab.Aml.Length)]}'");
+            Assert.Contains(vm.ChatMessages, m => m.Body.Contains("Detected save to `app.aln`"));
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static async Task<List<string>> RunExternalMcpAsync(string repoRoot, string mcpBin, string[] lines)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = mcpBin,
+            WorkingDirectory = repoRoot,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = Encoding.UTF8,
+        };
+        psi.ArgumentList.Add("--call");
+        psi.ArgumentList.Add("xa-cli-main");
+
+        using var proc = Process.Start(psi)!;
+        foreach (var ln in lines)
+            await proc.StandardInput.WriteLineAsync(ln);
+        proc.StandardInput.Close();
+
+        var stdout = await proc.StandardOutput.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        Assert.Equal(0, proc.ExitCode);
+        return stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
     }
 }

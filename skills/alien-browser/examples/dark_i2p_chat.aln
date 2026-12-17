@@ -1,0 +1,34 @@
+;;; skills/alien-browser/examples/dark_i2p_chat.aln
+;;; Verified zero-import `--strict-types --wasm-embedded` interactive Dark I2P Chat app.
+
+(def app-add ((a i64) (b i64)) -> i64
+  (fx+ a b))
+
+(def app-render ((in-ptr int) (in-len i64) (out-buf int) (out-cap i64)) -> i64 !ffi
+  (cond
+    ((or (fx< in-len 0) (fx< out-cap 0) (fx> in-len 32768) (ffi-ptr-null? in-ptr) (ffi-ptr-null? out-buf)) -1)
+    (t
+     (let* ((ev (if (fx> in-len 0) (ffi-read-str in-ptr in-len) "lobby.b32.i2p"))
+            (status
+              (cond
+                ((equal ev "btn:Send Encrypted DM") "Queued E2E encrypted frame to peer outbox (CAP-I2P-MSG).")
+                ((equal ev "btn:Rotate Session Key") "Ephemeral Ed25519 session identity rotated cleanly.")
+                (t (cat "Connected peer channel: " ev))))
+            (aml (cat "(aml 1 (head (title \"Dark Encrypted I2P Chat\") (caps none) "
+                      "(theme (style p (bg #0d1117) (fg #e6edf3) (pad 16px)))) "
+                      "(view (page :style p "
+                      "(h1 \"Encrypted .b32.i2p Chat Room\") "
+                      "(p \"" status "\") "
+                      "(p \"Transport: Loopback SAMv3 127.0.0.1:7656 | Clearnet: DENIED\") "
+                      "(btn \"Send Encrypted DM\") "
+                      "(btn \"Rotate Session Key\"))))"))
+            (n (len aml)))
+       (if (fx> n out-cap)
+         -1
+         (progn
+           (ffi-write-bytes out-buf out-cap aml)
+           n))))))
+
+(export-c "add_i32" app-add ((a i32) (b i32)) -> i32)
+(export-c "render_aml" app-render ((in-ptr c-ptr) (in-len i32) (out-buf c-ptr) (out-cap i32)) -> i32)
+(def main () -> i64 0)

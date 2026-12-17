@@ -15,7 +15,7 @@
   (export DesktopState make-desktopstate desktopstate-mcp desktopstate-model desktopstate-sam-port
           DesktopStepRes make-desktopstepres desktopstepres-state desktopstepres-reply
           desktop-state-new desktop-handle-line desktop-stdio-loop
-          desktop-valid-b32? desktop-list-drives desktop-open-drive desktop-prompt-mutate)
+          desktop-valid-b32? desktop-list-drives desktop-open-drive desktop-prompt-mutate desktop-sync-disk-drive)
 
   (import result :as res)
   (import json :as json)
@@ -248,6 +248,33 @@
            "sam_reachable" (bool-json (fx= rc 0))
            "clearnet_policy" "DENIED")))
 
+  ;; 7. desktop/sync_disk_drive(drive_addr, event_input)
+  ;;    Reloads a crash-atomic AOSOPFS1 drive persisted on disk by an external MCP agent (`alien-browser-mcp`),
+  ;;    re-verifies CRC-32C + SHA-256 fail-closed, executes WASM `render_aml`, and repaints PNG live!
+  (def desktop-sync-disk-drive ((dst DesktopState) (addr str) (ev str) (ts i64))
+      -> (res/Result (pair DesktopState (map str any)) str) (!io !fs)
+    (if (not (desktop-valid-b32? addr))
+      (res/Err (cat "ERR_CLEARNET_DENIED: sync_disk_drive requires canonical .b32.i2p (got: " addr ")"))
+      (let* ((mst (desktopstate-mcp dst))
+             (br (mcp/mcpstate-browser mst))
+             (sdir (mcp/mcpstate-seed-dir mst)))
+        (match (store/drive-store-load-disk sdir addr)
+          ((res/Err e) (res/Err e))
+          ((res/Ok disk-b)
+           (let ((kseed (let ((prev-k (get (store/drivestore-keys (app/beakerbrowser-store br)) addr)))
+                          (if (and (not (null prev-k)) (fx> (len prev-k) 0)) prev-k (cat "external-sync-" addr)))))
+             (match (app/browser-put-drive br disk-b kseed)
+               ((res/Err e) (res/Err e))
+               ((res/Ok br1)
+                (match (app/browser-load-drive br1 addr ev ts)
+                  ((res/Err e) (res/Err e))
+                  ((res/Ok br2)
+                   (let* ((mst1 (mcp/make-mcpstate br2 (mcp/mcpstate-alien-bin mst) (mcp/mcpstate-lib-dir mst)
+                                                   (mcp/mcpstate-work-dir mst) (mcp/mcpstate-seed-dir mst)
+                                                   (mcp/mcpstate-cheatsheet mst) (mcp/mcpstate-seq mst)))
+                          (dst1 (make-desktopstate mst1 (desktopstate-model dst) (desktopstate-sam-port dst))))
+                     (res/Ok (cons dst1 (tab-snapshot-obj br2 disk-b 0))))))))))))))
+
   ;; --- Top-Level JSON-RPC 2.0 Router (Desktop + MCP Unified) ---
 
   (def desktop-handle-line ((dst DesktopState) (line str) (ts i64)) -> DesktopStepRes (!io !fs !exec)
@@ -303,6 +330,12 @@
                     (match (desktop-prompt-mutate dst addr prompt ev ts)
                       ((res/Ok pr) (make-desktopstepres (car pr) (rpc/encode-result id (cdr pr))))
                       ((res/Err e) (make-desktopstepres dst (rpc/encode-error id -32004 e))))))
+                 ((equal meth "desktop/sync_disk_drive")
+                  (let ((addr (map-str-or params "drive_addr" ""))
+                        (ev (map-str-or params "event_input" "mcp-hot-reload")))
+                    (match (desktop-sync-disk-drive dst addr ev ts)
+                      ((res/Ok pr) (make-desktopstepres (car pr) (rpc/encode-result id (cdr pr))))
+                      ((res/Err e) (make-desktopstepres dst (rpc/encode-error id -32005 e))))))
                  (t
                   ;; Delegate standard MCP requests (`initialize`, `tools/list`, `tools/call`) seamlessly!
                   (let* ((msr (mcp/mcp-handle-line (desktopstate-mcp dst) line ts))

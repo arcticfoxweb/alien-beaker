@@ -37,7 +37,7 @@ nice -n 10 dotnet publish desktop/AlienBeaker.Desktop/AlienBeaker.Desktop.csproj
   -o "$OUT_DIR/pub-linux" --nologo
 
 STAGE_LNX="$OUT_DIR/stage-linux"
-mkdir -p "$STAGE_LNX/bin" "$STAGE_LNX/apps/hello_drive" "$STAGE_LNX/build" "$STAGE_LNX/docs" "$STAGE_LNX/lib"
+mkdir -p "$STAGE_LNX/bin" "$STAGE_LNX/apps/hello_drive" "$STAGE_LNX/build" "$STAGE_LNX/docs" "$STAGE_LNX/lib" "$STAGE_LNX/skills"
 cp "$OUT_DIR/pub-linux/AlienBeaker.Desktop" "$STAGE_LNX/AlienBrowser"
 cp build/alien-beaker-desktopd "$STAGE_LNX/alien-browser-desktopd"
 cp build/alien-beaker-mcp "$STAGE_LNX/alien-browser-mcp"
@@ -46,6 +46,7 @@ cp vendor/alien/build/alien-compiler "$STAGE_LNX/bin/alien-compiler"
 cp apps/hello_drive/* "$STAGE_LNX/apps/hello_drive/"
 cp build/hello_drive.wasm "$STAGE_LNX/build/"
 cp docs/ALIEN_LLM_CHEATSHEET.md "$STAGE_LNX/docs/"
+cp -r skills/alien-browser "$STAGE_LNX/skills/"
 chmod +x "$STAGE_LNX/AlienBrowser" "$STAGE_LNX/alien-browser-desktopd" "$STAGE_LNX/alien-browser-mcp" \
          "$STAGE_LNX/bin/alien" "$STAGE_LNX/bin/alien-compiler"
 
@@ -89,7 +90,7 @@ nice -n 10 dotnet publish desktop/AlienBeaker.Desktop/AlienBeaker.Desktop.csproj
   -o "$OUT_DIR/pub-win" --nologo
 
 STAGE_WIN="$OUT_DIR/stage-win"
-mkdir -p "$STAGE_WIN/bin" "$STAGE_WIN/apps/hello_drive" "$STAGE_WIN/build" "$STAGE_WIN/docs" "$STAGE_WIN/lib"
+mkdir -p "$STAGE_WIN/bin" "$STAGE_WIN/apps/hello_drive" "$STAGE_WIN/build" "$STAGE_WIN/docs" "$STAGE_WIN/lib" "$STAGE_WIN/skills"
 cp "$OUT_DIR/pub-win/AlienBeaker.Desktop.exe" "$STAGE_WIN/AlienBrowser.exe"
 cp "$OUT_DIR/alien-browser-desktopd.exe" "$STAGE_WIN/alien-browser-desktopd.exe"
 cp "$OUT_DIR/alien-browser-mcp.exe" "$STAGE_WIN/alien-browser-mcp.exe"
@@ -98,6 +99,7 @@ cp vendor/alien/build/alien-compiler "$STAGE_WIN/bin/alien-compiler-linux"
 cp apps/hello_drive/* "$STAGE_WIN/apps/hello_drive/"
 cp build/hello_drive.wasm "$STAGE_WIN/build/"
 cp docs/ALIEN_LLM_CHEATSHEET.md "$STAGE_WIN/docs/"
+cp -r skills/alien-browser "$STAGE_WIN/skills/"
 
 cat > "$STAGE_WIN/bin/alien-wasm.cmd" <<'EOF'
 @echo off

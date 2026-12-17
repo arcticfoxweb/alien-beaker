@@ -48,6 +48,7 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
         return Path.Combine(rootDir, "build", names[0]);
     }
 
+    public string RepoRoot => _repoRoot;
     public bool IsRunning => _proc is { HasExited: false };
 
     public void Start()
@@ -202,6 +203,16 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
         {
             drive_addr = driveAddr,
             new_aln = newAln,
+            event_input = eventInput,
+        }, ct).ConfigureAwait(false);
+        return DeserializeResult<TabSnapshotPayload>(resp);
+    }
+
+    public async Task<TabSnapshotPayload> SyncDiskDriveAsync(string driveAddr, string eventInput = "mcp-hot-reload", CancellationToken ct = default)
+    {
+        var resp = await CallAsync("desktop/sync_disk_drive", new
+        {
+            drive_addr = driveAddr,
             event_input = eventInput,
         }, ct).ConfigureAwait(false);
         return DeserializeResult<TabSnapshotPayload>(resp);

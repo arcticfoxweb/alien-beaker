@@ -1,10 +1,12 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using AlienBeaker.Desktop.Backend;
 using AlienBeaker.Desktop.Rendering;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 
 namespace AlienBeaker.Desktop.ViewModels;
 
@@ -79,12 +81,24 @@ public sealed class BrowserTabViewModel : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
-public sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDisposable, IDisposable
+public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsyncDisposable, IDisposable
 {
     private readonly AlienBackendClient _backend;
     private BrowserTabViewModel? _activeTab;
     private Control? _viewportContent;
     private Bitmap? _activePixelBitmap;
+    private FileSystemWatcher? _drivesWatcher;
+    private Timer? _watchDebounce;
+    private Timer? _pollTimer;
+    private readonly Dictionary<string, DateTime> _seenAlnMtime = new(StringComparer.Ordinal);
+    private readonly object _watchLock = new();
+    private string? _pendingWatchAddr;
+    private bool _pendingWatchIsAln;
+    private DateTime _ignoreDiskUntilUtc = DateTime.MinValue;
+    private bool _disposed;
+
+    [GeneratedRegex("^[a-z2-7]{52}\\.b32\\.i2p$", RegexOptions.CultureInvariant)]
+    private static partial Regex B32DirRegex();
 
     private string _addressBarText = string.Empty;
     private string _vibePromptText = string.Empty;
@@ -114,6 +128,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDisposab
     public ObservableCollection<BrowserTabViewModel> Tabs { get; } = new();
     public ObservableCollection<ChatMessageViewModel> ChatMessages { get; } = new();
 
+    public string DrivesWatchPath => Path.Combine(_backend.RepoRoot, "build", "drives");
+
     public string McpConfigSnippet =>
         "{\n" +
         "  \"mcpServers\": {\n" +
@@ -123,6 +139,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDisposab
         "    }\n" +
         "  }\n" +
         "}";
+
+    public string SkillPackHint =>
+        "Skill Pack: ~/.agents/skills/alien-browser/SKILL.md\n" +
+        "Live Hot-Reload Watching: " + DrivesWatchPath + "\n" +
+        "Edit any <addr>.b32.i2p/app.aln in VS Code/Cursor OR call hot_reload_and_seed via MCP to auto-repaint live.";
 
     public BrowserTabViewModel? ActiveTab
     {
@@ -276,6 +297,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDisposab
             {
                 await NavigateAsync(Tabs[0].DriveAddr, "first-launch", ct);
             }
+            StartDrivesWatcher();
         }
         catch (Exception ex)
         {
@@ -400,9 +422,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDisposab
         if (ActiveTab is null) return;
         BannerText = string.Empty;
         IsBusy = true;
+        _ignoreDiskUntilUtc = DateTime.UtcNow.AddMilliseconds(600);
         try
         {
             var snap = await _backend.PromptMutateAsync(ActiveTab.DriveAddr, prompt, "agent-live.b32.i2p", ct);
+            _ignoreDiskUntilUtc = DateTime.UtcNow.AddMilliseconds(600);
             if (!snap.Ok)
             {
                 BannerText = $"Compiler ({snap.Stage}): {snap.Diagnostics}";
@@ -445,9 +469,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDisposab
         if (ActiveTab is null) return;
         BannerText = string.Empty;
         IsBusy = true;
+        _ignoreDiskUntilUtc = DateTime.UtcNow.AddMilliseconds(600);
         try
         {
             var snap = await _backend.HotReloadAsync(ActiveTab.DriveAddr, SourceAlnText, "source-edit", ct);
+            _ignoreDiskUntilUtc = DateTime.UtcNow.AddMilliseconds(600);
             if (!snap.Ok)
             {
                 BannerText = $"Compile Error ({snap.Stage}, {snap.CompileMs} ms): {snap.Diagnostics}";
@@ -543,8 +569,205 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IAsyncDisposab
         ViewportContent = AmlSafeRenderer.RenderErrorBanner(title, detail);
     }
 
+    public async Task SyncExternalDriveAsync(string driveAddr, string sourceLabel = "external MCP", CancellationToken ct = default)
+    {
+        if (_disposed || !B32DirRegex().IsMatch(driveAddr)) return;
+        BannerText = string.Empty;
+        try
+        {
+            var snap = await _backend.SyncDiskDriveAsync(driveAddr, "live-hot-reload", ct);
+            if (!snap.Ok) return;
+            UpsertAndActivateTab(snap);
+            RecordSeenAlnMtime(driveAddr);
+            TelemetryText = $"Live Hot-Reload ({sourceLabel}) -> {snap.Name} gen={snap.Gen} | wasm={snap.WasmBytes:N0} B | fuel={snap.FuelUsed:N0}";
+            ChatMessages.Add(new ChatMessageViewModel
+            {
+                Role = "Alien Agent",
+                Body = $"Live hot-reloaded `{snap.Name}` (gen {snap.Gen}) from {sourceLabel}!",
+                Meta = $"watch: build/drives/{ActiveTab?.ShortAddr} · CRC-32C + SHA-256 verified",
+            });
+        }
+        catch (Exception ex)
+        {
+            BannerText = $"Live Hot-Reload Warning: {ex.Message}";
+        }
+    }
+
+    private void StartDrivesWatcher()
+    {
+        if (_drivesWatcher is not null) return;
+        try
+        {
+            Directory.CreateDirectory(DrivesWatchPath);
+            var w = new FileSystemWatcher(DrivesWatchPath)
+            {
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
+                EnableRaisingEvents = true,
+            };
+            w.Changed += OnDriveFileEvent;
+            w.Created += OnDriveFileEvent;
+            w.Renamed += (_, e) => OnDriveFileEvent(w, new FileSystemEventArgs(WatcherChangeTypes.Changed, Path.GetDirectoryName(e.FullPath) ?? DrivesWatchPath, Path.GetFileName(e.FullPath)));
+            _drivesWatcher = w;
+            // Lightweight fallback mtime sweep (handles newly-created Linux inotify subdirs & WSL2 mounts!)
+            _pollTimer = new Timer(_ => PollOpenDriveFiles(), null, 400, 400);
+        }
+        catch
+        {
+            // Non-fatal if OS inotify limit reached; manual Reload still works
+        }
+    }
+
+    private void PollOpenDriveFiles()
+    {
+        if (_disposed || DateTime.UtcNow < _ignoreDiskUntilUtc) return;
+        try
+        {
+            var activeAddr = _activeTab?.DriveAddr;
+            if (string.IsNullOrEmpty(activeAddr) || !B32DirRegex().IsMatch(activeAddr)) return;
+            var alnPath = Path.Combine(DrivesWatchPath, activeAddr, "app.aln");
+            if (!File.Exists(alnPath)) return;
+            var mt = File.GetLastWriteTimeUtc(alnPath);
+            bool changed = false;
+            lock (_watchLock)
+            {
+                if (_seenAlnMtime.TryGetValue(activeAddr, out var prev))
+                {
+                    if (mt > prev)
+                    {
+                        _seenAlnMtime[activeAddr] = mt;
+                        changed = true;
+                    }
+                }
+                else
+                {
+                    _seenAlnMtime[activeAddr] = mt;
+                }
+            }
+            if (changed)
+            {
+                lock (_watchLock)
+                {
+                    _pendingWatchAddr = activeAddr;
+                    _pendingWatchIsAln = true;
+                }
+                FlushWatchEvent();
+            }
+        }
+        catch { /* ignore transient file races */ }
+    }
+
+    private void OnDriveFileEvent(object sender, FileSystemEventArgs e)
+    {
+        if (_disposed || DateTime.UtcNow < _ignoreDiskUntilUtc) return;
+        var fileName = Path.GetFileName(e.FullPath);
+        bool isSlot = fileName.EndsWith(".aosopfs", StringComparison.OrdinalIgnoreCase);
+        bool isAln = string.Equals(fileName, "app.aln", StringComparison.OrdinalIgnoreCase);
+        if (!isSlot && !isAln) return;
+
+        var parentDir = Path.GetFileName(Path.GetDirectoryName(e.FullPath) ?? string.Empty);
+        if (!B32DirRegex().IsMatch(parentDir)) return;
+
+        lock (_watchLock)
+        {
+            // Prefer AOSOPFS slot sync if both slot + app.aln were written by MCP in the same burst
+            if (_pendingWatchAddr == parentDir && !_pendingWatchIsAln && isAln)
+            {
+                // keep slot sync
+            }
+            else
+            {
+                _pendingWatchAddr = parentDir;
+                _pendingWatchIsAln = isAln;
+            }
+            _watchDebounce?.Dispose();
+            _watchDebounce = new Timer(_ => FlushWatchEvent(), null, 140, Timeout.Infinite);
+        }
+    }
+
+    private void FlushWatchEvent()
+    {
+        string? addr;
+        bool isAln;
+        lock (_watchLock)
+        {
+            addr = _pendingWatchAddr;
+            isAln = _pendingWatchIsAln;
+            _pendingWatchAddr = null;
+        }
+        if (_disposed || string.IsNullOrEmpty(addr)) return;
+
+        Dispatcher.UIThread.Post(async () =>
+        {
+            if (_disposed) return;
+            if (isAln)
+            {
+                var alnPath = Path.Combine(DrivesWatchPath, addr, "app.aln");
+                if (!File.Exists(alnPath)) return;
+                try
+                {
+                    var text = await File.ReadAllTextAsync(alnPath);
+                    if (string.IsNullOrWhiteSpace(text)) return;
+                    // Ensure drive is loaded into store before compiling external app.aln edits
+                    if (Tabs.All(t => t.DriveAddr != addr))
+                    {
+                        await SyncExternalDriveAsync(addr, "external disk");
+                    }
+                    _ignoreDiskUntilUtc = DateTime.UtcNow.AddMilliseconds(600);
+                    var snap = await _backend.HotReloadAsync(addr, text, "ide-save");
+                    _ignoreDiskUntilUtc = DateTime.UtcNow.AddMilliseconds(600);
+                    if (!snap.Ok)
+                    {
+                        BannerText = $"IDE Auto-Compile Error ({snap.Stage}): {snap.Diagnostics}";
+                        return;
+                    }
+                    UpsertAndActivateTab(snap);
+                    RecordSeenAlnMtime(addr);
+                    TelemetryText = $"IDE Auto-Compiled -> wasm32 {snap.WasmBytes:N0} B in {snap.CompileMs} ms | gen={snap.Gen}";
+                    ChatMessages.Add(new ChatMessageViewModel
+                    {
+                        Role = "Alien Agent",
+                        Body = $"Detected save to `app.aln` — compiled & hot-reloaded `{snap.Name}` live (gen {snap.Gen})!",
+                        Meta = $"watch: app.aln -> wasm32 {snap.WasmBytes:N0} B in {snap.CompileMs} ms",
+                    });
+                }
+                catch (Exception ex)
+                {
+                    BannerText = $"IDE Auto-Compile Warning: {ex.Message}";
+                }
+            }
+            else
+            {
+                await SyncExternalDriveAsync(addr, "external MCP");
+            }
+        });
+    }
+
+    private void RecordSeenAlnMtime(string driveAddr)
+    {
+        try
+        {
+            var alnPath = Path.Combine(DrivesWatchPath, driveAddr, "app.aln");
+            if (!File.Exists(alnPath)) return;
+            var mt = File.GetLastWriteTimeUtc(alnPath);
+            lock (_watchLock) { _seenAlnMtime[driveAddr] = mt; }
+        }
+        catch { /* ignore */ }
+    }
+
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        lock (_watchLock)
+        {
+            _watchDebounce?.Dispose();
+            _watchDebounce = null;
+            _pollTimer?.Dispose();
+            _pollTimer = null;
+        }
+        _drivesWatcher?.Dispose();
+        _drivesWatcher = null;
         _activePixelBitmap?.Dispose();
         _backend.Dispose();
     }

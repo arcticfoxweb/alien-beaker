@@ -1,0 +1,33 @@
+;;; skills/alien-browser/examples/p2p_notes_vault.aln
+;;; Verified zero-import `--strict-types --wasm-embedded` Private P2P Notes Vault app.
+
+(def app-add ((a i64) (b i64)) -> i64
+  (fx+ a b))
+
+(def app-render ((in-ptr int) (in-len i64) (out-buf int) (out-cap i64)) -> i64 !ffi
+  (cond
+    ((or (fx< in-len 0) (fx< out-cap 0) (fx> in-len 32768) (ffi-ptr-null? in-ptr) (ffi-ptr-null? out-buf)) -1)
+    (t
+     (let* ((ev (if (fx> in-len 0) (ffi-read-str in-ptr in-len) "scratchpad"))
+            (ev-len (str (len ev)))
+            (note
+              (cond
+                ((equal ev "btn:Commit Note to AOSOPFS1") "Snapshot committed to crash-atomic dual-slot AOSOPFS1 (CRC-32C verified).")
+                (t (cat "Vault Buffer (" ev-len " B): " ev))))
+            (aml (cat "(aml 1 (head (title \"Private P2P Notes Vault\") (caps none) "
+                      "(theme (style p (bg #111827) (fg #f3f4f6) (pad 16px)))) "
+                      "(view (page :style p "
+                      "(h1 \"Private P2P Notes Vault\") "
+                      "(p \"" note "\") "
+                      "(p \"Storage: Origin-scoped CAP-DRIVE-KV | Zero cloud sync\") "
+                      "(btn \"Commit Note to AOSOPFS1\"))))"))
+            (n (len aml)))
+       (if (fx> n out-cap)
+         -1
+         (progn
+           (ffi-write-bytes out-buf out-cap aml)
+           n))))))
+
+(export-c "add_i32" app-add ((a i32) (b i32)) -> i32)
+(export-c "render_aml" app-render ((in-ptr c-ptr) (in-len i32) (out-buf c-ptr) (out-cap i32)) -> i32)
+(def main () -> i64 0)

@@ -115,10 +115,19 @@ exec "${INSTALL_DIR}/alien-browser-mcp" --call xa-cli-main "\$@"
 EOF
 chmod +x "${BIN_DIR}/alien-browser-mcp"
 
+# 4. Install portable Agent Skill Pack for local AI agents (~/.agents/skills/alien-browser)
+SKILL_DIR="${ALIEN_BROWSER_SKILL_DIR:-$HOME/.agents/skills/alien-browser}"
+if [ -d "${INSTALL_DIR}/skills/alien-browser" ]; then
+  rm -rf "$SKILL_DIR"
+  mkdir -p "$(dirname "$SKILL_DIR")"
+  cp -r "${INSTALL_DIR}/skills/alien-browser" "$SKILL_DIR"
+fi
+
 echo ""
 echo "[OK] Alien Browser installed to: ${INSTALL_DIR}"
 echo "     Launch GUI:  alien-browser"
 echo "     MCP Server:  alien-browser-mcp"
+echo "     Agent Skill: ${SKILL_DIR}/SKILL.md"
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
   *) echo "     NOTE: Add ${BIN_DIR} to your PATH (e.g. export PATH=\"\$HOME/.local/bin:\$PATH\")" ;;

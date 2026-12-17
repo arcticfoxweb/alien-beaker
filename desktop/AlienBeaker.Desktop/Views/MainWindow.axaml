@@ -224,16 +224,21 @@
                      CornerRadius="6" Padding="8" />
           </DockPanel>
 
-          <!-- TAB 2: External LLM MCP Integration Snippet -->
+          <!-- TAB 2: External LLM MCP Integration & Agent Skill Pack -->
           <StackPanel IsVisible="{Binding IsMcpTabActive}" Spacing="10">
-            <TextBlock Text="CONNECT EXTERNAL LLMs VIA MCP" FontSize="12" FontWeight="Bold" Foreground="#38bdf8" />
-            <TextBlock Text="Want Claude Desktop, Cursor, or Windsurf to edit live .b32.i2p apps directly? Add this stdio MCP server:"
+            <TextBlock Text="CONNECT EXTERNAL AGENTS VIA MCP" FontSize="12" FontWeight="Bold" Foreground="#38bdf8" />
+            <TextBlock Text="Plug Claude Desktop, Claude Code, Cursor, or Windsurf straight into Alien Browser — edits hot-reload live into this window:"
                        FontSize="12" Foreground="#cbd5e1" TextWrapping="Wrap" />
             <TextBox Text="{Binding McpConfigSnippet}" IsReadOnly="True" AcceptsReturn="True"
-                     FontFamily="Monospace" FontSize="12" Height="160"
+                     FontFamily="Monospace" FontSize="12" Height="150"
                      Background="#0b0f14" Foreground="#34d399" BorderBrush="#303d4d"
                      CornerRadius="6" Padding="10" />
-            <TextBlock Text="Exposed MCP Tools: inspect_drive · fork_drive · compile_verify (~100ms) · hot_reload_and_seed"
+            <TextBlock Text="AGENT SKILL PACK &amp; LIVE HOT-RELOAD" FontSize="11" FontWeight="Bold" Foreground="#a78bfa" Margin="0,4,0,0" />
+            <TextBox Text="{Binding SkillPackHint}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                     FontFamily="Monospace" FontSize="11" Height="110"
+                     Background="#0b0f14" Foreground="#cbd5e1" BorderBrush="#303d4d"
+                     CornerRadius="6" Padding="8" />
+            <TextBlock Text="MCP Tools: inspect_drive · fork_drive · compile_verify (~100ms) · hot_reload_and_seed"
                        FontSize="11" FontFamily="Monospace" Foreground="#94a3b8" TextWrapping="Wrap" />
           </StackPanel>
         </DockPanel>

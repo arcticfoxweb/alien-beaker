@@ -205,6 +205,8 @@
                      (let* ((upd-b (match (store/drive-store-get (app/beakerbrowser-store br1) drive-addr)
                                      ((res/Ok x) x)
                                      ((res/Err _) prev)))
+                            ;; Mirror editable `app.aln` alongside crash-atomic A/B slots for external IDE hot-reload!
+                            (_w-aln (bytes-write-file new-aln (cat (mcpstate-seed-dir st) "/" drive-addr "/app.aln") 420))
                             (um (ds/drivebundle-manifest upd-b))
                             (st1 (make-mcpstate br1 (mcpstate-alien-bin st) (mcpstate-lib-dir st)
                                                 (mcpstate-work-dir st) (mcpstate-seed-dir st)

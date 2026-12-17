@@ -3,7 +3,7 @@ ALIEN_BIN := $(ALIEN_DIR)/build/alien
 ALIEN_RUN := $(ALIEN_DIR)/build/alien-run
 ALIEN_LIB := $(ALIEN_DIR)/lib
 
-.PHONY: bootstrap bootstrap-i2pd lib-overlay verify mcp-bin test test-live-i2pd clean
+.PHONY: bootstrap bootstrap-i2pd lib-overlay verify mcp-bin desktop-daemon desktop-build desktop-test desktop-run test test-live-i2pd clean
 
 bootstrap:
 	@set -euo pipefail; \
@@ -36,6 +36,19 @@ verify:
 
 mcp-bin: verify lib-overlay
 	$(ALIEN_BIN) --lib-dir build/lib -O1 --file src/mcp_cli.aln --bin build/alien-beaker-mcp
+
+desktop-daemon: verify lib-overlay
+	$(ALIEN_BIN) --lib-dir build/lib -O1 --file src/desktop_cli.aln --bin build/alien-beaker-desktopd
+
+desktop-build: desktop-daemon
+	dotnet build desktop/AlienBeaker.sln
+
+desktop-test: desktop-daemon
+	$(ALIEN_RUN) --lib-dir build/lib tests/test_desktop_bridge.aln
+	dotnet test desktop/AlienBeaker.sln --verbosity normal
+
+desktop-run: desktop-daemon
+	dotnet run --project desktop/AlienBeaker.Desktop/AlienBeaker.Desktop.csproj
 
 test: verify lib-overlay
 	$(ALIEN_RUN) --strict-types --lib-dir build/lib tests/test_drive_store.aln

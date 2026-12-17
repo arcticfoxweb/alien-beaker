@@ -54,7 +54,7 @@ public sealed class BrowserTabViewModel : INotifyPropertyChanged
         PngB64 = snap.PngB64;
         WasmBytes = snap.WasmBytes;
         FuelUsed = snap.FuelUsed;
-        CompileMs = snap.CompileMs;
+        if (snap.CompileMs > 0) CompileMs = snap.CompileMs;
         ContentRoot = snap.ContentRoot;
         if (!string.IsNullOrEmpty(snap.Template)) Template = snap.Template;
         if (!string.IsNullOrEmpty(snap.SeededDir)) SeededDir = snap.SeededDir;

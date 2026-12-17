@@ -24,8 +24,7 @@
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:BrowserTabViewModel">
-                  <Button Content="{Binding TabHeader}"
-                          Tag="{Binding DriveAddr}"
+                  <Button Tag="{Binding DriveAddr}"
                           Click="OnTabClick"
                           Background="#1b2430"
                           Foreground="#e6edf3"
@@ -33,7 +32,9 @@
                           BorderThickness="1"
                           CornerRadius="6"
                           Padding="10,5"
-                          FontSize="12" />
+                          FontSize="12">
+                    <TextBlock Text="{Binding TabHeader}" />
+                  </Button>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
@@ -112,10 +113,12 @@
                      AcceptsReturn="False"
                      Background="#0b0f14" Foreground="#e6edf3" BorderBrush="#303d4d"
                      CornerRadius="6" Padding="8,6" FontSize="13" />
-            <Button x:Name="MutateButton" Content="Mutate &amp; Compile (Offline Q8_0+LoRA)"
+            <Button x:Name="MutateButton"
                     Click="OnPromptMutateClick"
                     Background="#7c3aed" Foreground="#ffffff" FontWeight="SemiBold"
-                    CornerRadius="6" Padding="12,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+                    CornerRadius="6" Padding="12,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+              <TextBlock Text="Mutate &amp; Compile (Offline Q8_0+LoRA)" />
+            </Button>
           </StackPanel>
 
           <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,10,0,0">

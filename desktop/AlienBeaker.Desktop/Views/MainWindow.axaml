@@ -3,7 +3,7 @@
         xmlns:vm="using:AlienBeaker.Desktop.ViewModels"
         x:Class="AlienBeaker.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Title="ALIEN BROWSER // ZERO-CLEARNET I2P WASM SHELL"
+        Title="ALIEN BROWSER // PRIVATE P2P I2P APP BROWSER"
         Width="1320" Height="820"
         MinWidth="960" MinHeight="600"
         Background="#07090b"
@@ -48,7 +48,8 @@
                                   Foreground="{Binding TabForeground}"
                                   BorderThickness="0"
                                   CornerRadius="0"
-                                  Padding="10,5,6,6">
+                                  Padding="10,5,6,6"
+                                  ToolTip.Tip="{Binding TabTooltip}">
                             <TextBlock Text="{Binding TabHeader}" FontFamily="Monospace" FontSize="11" FontWeight="SemiBold" />
                           </Button>
                           <Button Grid.Column="1"
@@ -59,7 +60,7 @@
                                   BorderThickness="0"
                                   CornerRadius="0"
                                   Padding="5,5,8,6"
-                                  ToolTip.Tip="Close Tab Slot">
+                                  ToolTip.Tip="Close Tab">
                             <TextBlock Text="x" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
                           </Button>
                         </Grid>
@@ -70,24 +71,27 @@
               </ItemsControl>
             </ScrollViewer>
 
-            <!-- [+] New Tab Button + Slot Counter -->
+            <!-- [+] New Tab Button + Tab Counter -->
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="6,0,8,4">
               <Button x:Name="NewTabButton" Click="OnNewTabClick" IsEnabled="{Binding CanAddTab}"
                       Background="#141a21" Foreground="#f0b849" BorderBrush="#2e3944" BorderThickness="1"
-                      CornerRadius="0" Padding="9,4" ToolTip.Tip="Open New Isolated BrowserShell Slot (max 8)">
+                      CornerRadius="0" Padding="9,4" ToolTip.Tip="Open a new isolated browser tab (up to 8)">
                 <TextBlock Text="+" FontFamily="Monospace" FontSize="12" FontWeight="Bold" />
               </Button>
-              <Border Background="#0d1217" BorderBrush="#222b33" BorderThickness="1" CornerRadius="0" Padding="7,4">
+              <Border Background="#0d1217" BorderBrush="#222b33" BorderThickness="1" CornerRadius="0" Padding="7,4"
+                      ToolTip.Tip="Each tab runs in its own isolated sandbox (max 8 concurrent tabs)">
                 <TextBlock x:Name="TabSlotCounter" Text="{Binding TabSlotSummary}" FontFamily="Monospace" FontSize="10" Foreground="#8092a3" />
               </Border>
             </StackPanel>
 
-            <!-- Hard Tactical Telemetry LEDs (ZERO PILLS) -->
+            <!-- Hard Tactical Privacy & Network LEDs (ZERO PILLS) -->
             <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="0,0,0,4">
-              <Border Background="#0b1c12" BorderBrush="#245c38" BorderThickness="1" CornerRadius="0" Padding="8,4">
-                <TextBlock Text="CLEARNET:DENIED" FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#56c77e" />
+              <Border Background="#0b1c12" BorderBrush="#245c38" BorderThickness="1" CornerRadius="0" Padding="8,4"
+                      ToolTip.Tip="Regular http/https websites are blocked so your real IP address never leaks">
+                <TextBlock Text="I2P ONLY · SAFE" FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#56c77e" />
               </Border>
-              <Border Background="#11161d" BorderBrush="#2e3944" BorderThickness="1" CornerRadius="0" Padding="8,4">
+              <Border Background="#11161d" BorderBrush="#2e3944" BorderThickness="1" CornerRadius="0" Padding="8,4"
+                      ToolTip.Tip="{Binding I2pStatusTooltip}">
                 <TextBlock x:Name="I2pStatusBadge" Text="{Binding I2pStatusText}" FontFamily="Monospace" FontSize="10" FontWeight="SemiBold" Foreground="#d8e0e7" />
               </Border>
             </StackPanel>
@@ -111,44 +115,47 @@
 
             <Button Grid.Column="2" x:Name="ReloadButton" Click="OnReloadClick"
                     Background="#131920" Foreground="#c5d0da" BorderBrush="#263038" BorderThickness="1"
-                    CornerRadius="0" Padding="9,6" Margin="0,0,6,0" ToolTip.Tip="Reload WASM Sandbox">
-              <TextBlock Text="SYNC" FontFamily="Monospace" FontSize="11" FontWeight="SemiBold" />
+                    CornerRadius="0" Padding="9,6" Margin="0,0,6,0" ToolTip.Tip="Reload current app">
+              <TextBlock Text="RELOAD" FontFamily="Monospace" FontSize="11" FontWeight="SemiBold" />
             </Button>
 
             <Border Grid.Column="3" Background="#12171d" BorderBrush="#263038" BorderThickness="1,1,0,1"
-                    CornerRadius="0" Padding="8,6">
+                    CornerRadius="0" Padding="8,6" ToolTip.Tip="Private I2P app address">
               <TextBlock Text="I2P://" FontFamily="Monospace" FontSize="11" FontWeight="Bold" Foreground="#56c77e" VerticalAlignment="Center" />
             </Border>
 
             <TextBox Grid.Column="4" x:Name="OmniboxTextBox"
                      Text="{Binding AddressBarText}"
-                     Watermark="52-char canonical .b32.i2p app address..."
+                     Watermark="Paste a .b32.i2p app address..."
                      KeyDown="OnOmniboxKeyDown"
                      Background="#07090b" Foreground="#f0b849" BorderBrush="#263038" BorderThickness="1"
                      FontFamily="Monospace" FontSize="12" CornerRadius="0" Padding="8,6" />
 
             <Button Grid.Column="5" x:Name="GoButton" Click="OnGoClick"
                     Background="#1f190b" Foreground="#f0b849" BorderBrush="#d99b26" BorderThickness="1"
-                    CornerRadius="0" Padding="12,6" Margin="4,0,0,0">
+                    CornerRadius="0" Padding="12,6" Margin="4,0,0,0" ToolTip.Tip="Open this .b32.i2p address">
               <TextBlock Text="GO" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
             </Button>
 
             <Button Grid.Column="6" x:Name="ForkButton" Click="OnForkClick"
                     Background="#0b1c12" Foreground="#56c77e" BorderBrush="#2f7a4b" BorderThickness="1"
-                    CornerRadius="0" Padding="12,6" Margin="4,0,0,0">
-              <TextBlock Text="FORK APP" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
+                    CornerRadius="0" Padding="12,6" Margin="4,0,0,0"
+                    ToolTip.Tip="Make your own editable copy of this app with a new private .b32.i2p address">
+              <TextBlock Text="CLONE APP" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
             </Button>
 
             <Button Grid.Column="7" x:Name="RenderModeButton" Click="OnToggleRenderModeClick"
                     Background="#131920" Foreground="#c5d0da" BorderBrush="#263038" BorderThickness="1"
-                    CornerRadius="0" Padding="10,6" Margin="4,0,0,0">
+                    CornerRadius="0" Padding="10,6" Margin="4,0,0,0"
+                    ToolTip.Tip="Switch between interactive UI mode and raw sandbox pixel preview">
               <TextBlock Text="{Binding RenderModeButtonLabel}" FontFamily="Monospace" FontSize="11" FontWeight="SemiBold" />
             </Button>
 
             <Button Grid.Column="8" x:Name="DrawerToggleButton" Click="OnToggleDrawerClick"
                     Background="#131920" Foreground="#f0b849" BorderBrush="#3a4854" BorderThickness="1"
-                    CornerRadius="0" Padding="10,6" Margin="4,0,0,0">
-              <TextBlock Text="CMD PANEL" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
+                    CornerRadius="0" Padding="10,6" Margin="4,0,0,0"
+                    ToolTip.Tip="Show or hide the AI Builder, Code editor, and external AI panel">
+              <TextBlock Text="AI BUILDER" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
             </Button>
           </Grid>
         </Border>
@@ -191,7 +198,7 @@
                 <Button x:Name="AgentTabBtn" Click="OnSelectAgentTab"
                         Background="Transparent" Foreground="{Binding AgentTabFg}" BorderThickness="0"
                         CornerRadius="0" Padding="8,7" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
-                  <TextBlock Text="[01] TERMINAL" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
+                  <TextBlock Text="AI BUILDER" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
                 </Button>
               </StackPanel>
             </Border>
@@ -201,7 +208,7 @@
                 <Button x:Name="SourceTabBtn" Click="OnSelectSourceTab"
                         Background="Transparent" Foreground="{Binding SourceTabFg}" BorderThickness="0"
                         CornerRadius="0" Padding="8,7" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
-                  <TextBlock Text="[02] SOURCE.ALN" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
+                  <TextBlock Text="CODE (.ALN)" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
                 </Button>
               </StackPanel>
             </Border>
@@ -211,7 +218,7 @@
                 <Button x:Name="McpTabBtn" Click="OnSelectMcpTab"
                         Background="Transparent" Foreground="{Binding McpTabFg}" BorderThickness="0"
                         CornerRadius="0" Padding="8,7" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
-                  <TextBlock Text="[03] MCP LINK" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
+                  <TextBlock Text="CONNECT AI" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
                 </Button>
               </StackPanel>
             </Border>
@@ -219,29 +226,31 @@
 
           <!-- MODE 0: TACTICAL AGENT COMMAND TERMINAL (ZERO BUBBLES) -->
           <DockPanel IsVisible="{Binding IsAgentTabActive}">
-            <!-- Bottom Tactical Macro Strip + Command Input -->
+            <!-- Bottom Quick Starters + Plain-English Prompt Bar -->
             <Border DockPanel.Dock="Bottom" Background="#080b0e" BorderBrush="#222b33" BorderThickness="0,1,0,0" Padding="10,8">
               <StackPanel Spacing="6">
+                <TextBlock Text="QUICK STARTERS — CLICK TO BUILD LIVE:"
+                           FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#758796" />
                 <WrapPanel Orientation="Horizontal">
                   <Button Tag="Build a dark theme encrypted i2p chat" Click="OnQuickPromptClick"
-                          Background="#12171d" Foreground="#c5d0da" BorderBrush="#263038" BorderThickness="1"
-                          CornerRadius="0" Padding="7,3" Margin="0,0,4,4">
-                    <TextBlock Text="[DARK CHAT]" FontFamily="Monospace" FontSize="10" FontWeight="SemiBold" />
+                          Background="#12171d" Foreground="#d8e0e7" BorderBrush="#2e3944" BorderThickness="1"
+                          CornerRadius="0" Padding="8,4" Margin="0,0,5,5">
+                    <TextBlock Text="ENCRYPTED CHAT" FontFamily="Monospace" FontSize="10" FontWeight="SemiBold" />
                   </Button>
                   <Button Tag="Build a private p2p notes vault kv store" Click="OnQuickPromptClick"
-                          Background="#12171d" Foreground="#56c77e" BorderBrush="#263038" BorderThickness="1"
-                          CornerRadius="0" Padding="7,3" Margin="0,0,4,4">
-                    <TextBlock Text="[NOTES VAULT]" FontFamily="Monospace" FontSize="10" FontWeight="SemiBold" />
+                          Background="#12171d" Foreground="#56c77e" BorderBrush="#245c38" BorderThickness="1"
+                          CornerRadius="0" Padding="8,4" Margin="0,0,5,5">
+                    <TextBlock Text="PRIVATE NOTES" FontFamily="Monospace" FontSize="10" FontWeight="SemiBold" />
                   </Button>
                   <Button Tag="Make an anonymous decentralized i2p board feed" Click="OnQuickPromptClick"
-                          Background="#12171d" Foreground="#f0b849" BorderBrush="#263038" BorderThickness="1"
-                          CornerRadius="0" Padding="7,3" Margin="0,0,4,4">
-                    <TextBlock Text="[I2P BOARD]" FontFamily="Monospace" FontSize="10" FontWeight="SemiBold" />
+                          Background="#12171d" Foreground="#f0b849" BorderBrush="#5c471b" BorderThickness="1"
+                          CornerRadius="0" Padding="8,4" Margin="0,0,5,5">
+                    <TextBlock Text="ANON BOARD" FontFamily="Monospace" FontSize="10" FontWeight="SemiBold" />
                   </Button>
                   <Button Tag="Explain this app" Click="OnQuickPromptClick"
-                          Background="#12171d" Foreground="#8092a3" BorderBrush="#263038" BorderThickness="1"
-                          CornerRadius="0" Padding="7,3" Margin="0,0,0,4">
-                    <TextBlock Text="[INSPECT]" FontFamily="Monospace" FontSize="10" FontWeight="SemiBold" />
+                          Background="#12171d" Foreground="#9aaab8" BorderBrush="#263038" BorderThickness="1"
+                          CornerRadius="0" Padding="8,4" Margin="0,0,0,5">
+                    <TextBlock Text="EXPLAIN APP" FontFamily="Monospace" FontSize="10" FontWeight="SemiBold" />
                   </Button>
                 </WrapPanel>
 
@@ -251,14 +260,14 @@
                   </Border>
                   <TextBox Grid.Column="1" x:Name="VibePromptBox"
                            Text="{Binding VibePromptText}"
-                           Watermark="command: fork &amp; build .b32.i2p WASM app..."
+                           Watermark="Describe the app you want to build..."
                            KeyDown="OnAgentPromptKeyDown"
                            Background="#07090b" Foreground="#d8e0e7" BorderBrush="#263038" BorderThickness="1"
                            FontFamily="Monospace" CornerRadius="0" Padding="8,7" FontSize="12" />
                   <Button Grid.Column="2" x:Name="MutateButton" Click="OnPromptMutateClick"
                           Background="#1f190b" Foreground="#f0b849" BorderBrush="#d99b26" BorderThickness="1"
-                          CornerRadius="0" Padding="12,7" Margin="4,0,0,0">
-                    <TextBlock Text="EXEC" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
+                          CornerRadius="0" Padding="14,7" Margin="4,0,0,0">
+                    <TextBlock Text="BUILD" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
                   </Button>
                 </Grid>
               </StackPanel>
@@ -300,11 +309,11 @@
                     Background="#1f190b" Foreground="#f0b849" BorderBrush="#d99b26" BorderThickness="1"
                     CornerRadius="0" Padding="12,8" Margin="0,8,0,0"
                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
-              <TextBlock Text="COMPILE &amp; HOT-RELOAD .ALN (WASM32)" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
+              <TextBlock Text="REBUILD &amp; LIVE RELOAD" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
             </Button>
 
-            <TextBlock DockPanel.Dock="Top" Text="APP.ALN // --STRICT-TYPES --WASM-EMBEDDED"
-                       FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#8092a3" Margin="0,0,0,6" />
+            <TextBlock DockPanel.Dock="Top" Text="APP SOURCE CODE — EDIT BELOW &amp; CLICK REBUILD FOR LIVE PREVIEW"
+                       FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#8092a3" Margin="0,0,0,6" TextWrapping="Wrap" />
             <TextBox x:Name="SourceAlnBox"
                      Text="{Binding SourceAlnText}"
                      AcceptsReturn="True"
@@ -314,22 +323,25 @@
                      CornerRadius="0" Padding="8" />
           </DockPanel>
 
-          <!-- MODE 2: EXTERNAL LLM MCP INTEGRATION & AGENT SKILL PACK -->
+          <!-- MODE 2: EXTERNAL AI AGENT SETUP (CLAUDE CODE / CURSOR / WINDSURF) -->
           <StackPanel IsVisible="{Binding IsMcpTabActive}" Spacing="8" Margin="10">
-            <TextBlock Text="EXTERNAL AGENT MCP LINK" FontFamily="Monospace" FontSize="11" FontWeight="Bold" Foreground="#f0b849" />
-            <TextBlock Text="Connect Claude Code, Cursor, Windsurf, or Codex straight to Alien Browser. Edits auto-compile and repaint live:"
+            <TextBlock Text="USE YOUR OWN AI (CLAUDE CODE / CURSOR / WINDSURF)" FontFamily="Monospace" FontSize="11" FontWeight="Bold" Foreground="#f0b849" TextWrapping="Wrap" />
+            <TextBlock Text="Want a stronger AI to write custom Alien apps for you? Paste this into your AI tool's MCP config — any changes compile and refresh here live:"
                        FontFamily="Monospace" FontSize="11" Foreground="#9aaab8" TextWrapping="Wrap" />
             <TextBox Text="{Binding McpConfigSnippet}" IsReadOnly="True" AcceptsReturn="True"
-                     FontFamily="Monospace" FontSize="11" Height="150"
+                     FontFamily="Monospace" FontSize="11" Height="145"
                      Background="#07090b" Foreground="#56c77e" BorderBrush="#263038" BorderThickness="1"
                      CornerRadius="0" Padding="8" />
-            <TextBlock Text="SKILL PACK &amp; LIVE DISK WATCHER" FontFamily="Monospace" FontSize="11" FontWeight="Bold" Foreground="#f0b849" Margin="0,4,0,0" />
+            <Button x:Name="CopyMcpConfigButton" Click="OnCopyMcpConfigClick"
+                    Background="#0b1c12" Foreground="#56c77e" BorderBrush="#2f7a4b" BorderThickness="1"
+                    CornerRadius="0" Padding="10,6" HorizontalAlignment="Left">
+              <TextBlock Text="{Binding CopyMcpButtonLabel}" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
+            </Button>
+            <TextBlock Text="LIVE FOLDER WATCH &amp; AGENT SKILL PACK" FontFamily="Monospace" FontSize="11" FontWeight="Bold" Foreground="#f0b849" Margin="0,6,0,0" />
             <TextBox Text="{Binding SkillPackHint}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                      FontFamily="Monospace" FontSize="11" Height="115"
                      Background="#07090b" Foreground="#d8e0e7" BorderBrush="#263038" BorderThickness="1"
                      CornerRadius="0" Padding="8" />
-            <TextBlock Text="TOOLS: inspect_drive | fork_drive | compile_verify | hot_reload_and_seed"
-                       FontSize="10" FontFamily="Monospace" Foreground="#6e7f8e" TextWrapping="Wrap" />
           </StackPanel>
         </DockPanel>
       </Border>

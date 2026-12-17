@@ -2,9 +2,17 @@
   (head
     (title "Welcome to Alien Browser")
     (caps none)
-    (theme (style p (bg #090c10) (fg #d8e0e7) (pad 18px))))
+    (theme
+      (style p (bg #090c10) (fg #d8e0e7) (pad 20px))
+      (style card (bg #10151c) (fg #d8e0e7) (pad 12px))))
   (view
     (page :style p
       (h1 "Welcome to Alien Browser")
-      (p "A zero-clearnet, peer-to-peer WebAssembly app-net over I2P (.b32.i2p). Fork this landing page or use the Agent Chat sidebar to build your own WASM app.")
-      (btn "Test Zero-Import WASM Event"))))
+      (p "A private peer-to-peer browser where every page is a self-contained app you can clone, customize with AI, and share directly over I2P.")
+      (box :style card
+        (h2 "1. START IN 10 SECONDS")
+        (p "Click a Quick Starter in the AI Builder panel on the right — or describe any app in plain English."))
+      (hstack
+        (btn "Test Interactive Button")
+        (btn "How Privacy Works")
+        (btn "What Can I Build?")))))

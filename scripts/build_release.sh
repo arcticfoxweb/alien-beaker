@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SIGN_KEY="${ALIEN_RELEASE_KEY:-$HOME/.config/alien-beaker/release_ed25519}"
-VERSION="${ALIEN_RELEASE_VERSION:-0.2.5}"
+VERSION="${ALIEN_RELEASE_VERSION:-0.2.6}"
 OUT_DIR="$ROOT/build/release"
 WINLINK="$ROOT/vendor/winlink"
 LLD_LINK="$WINLINK/usr/bin/lld-link-18"
@@ -184,7 +184,7 @@ assert len(compiled_wasm) > 10000 and compiled_wasm[:4] == b"\x00asm"
 wasm_b64 = base64.b64encode(compiled_wasm).decode("ascii")
 
 r6 = rpc(6, "desktop/apply_compiled_wasm", {
-    "drive_addr": fork_addr, "new_version": "0.2.5", "new_aln": gen_aln,
+    "drive_addr": fork_addr, "new_version": "0.2.6", "new_aln": gen_aln,
     "wasm_b64": wasm_b64, "compile_ms": 120, "event_input": "win64-agent-live"
 })
 assert r6["result"]["ok"] is True and r6["result"]["gen"] == 2

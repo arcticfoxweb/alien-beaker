@@ -1,7 +1,6 @@
-;;; apps/hello_drive/app.aln -- Welcome to Alien Browser (Forkable Default .b32.i2p Landing App)
+;;; apps/hello_drive/app.aln -- Welcome to Alien Browser (Human-First Forkable Landing App)
 ;;; Compiles to zero-import wasm32-web (--wasm-embedded --strict-types).
-;;; Every new user lands here first: read how Alien Browser works, test interactive sandbox events,
-;;; or click Fork / chat with the Agent sidebar to turn this page into your own P2P WASM app!
+;;; Every new user lands here first: quick 3-step guide, live interactive test, and 1-click starters.
 
 (def app-add ((a i64) (b i64)) -> i64
   (fx+ a b))
@@ -11,25 +10,54 @@
     ((or (fx< in-len 0) (fx< out-cap 0) (fx> in-len 65536) (ffi-ptr-null? in-ptr) (ffi-ptr-null? out-buf)) -1)
     (t
      (let* ((msg (if (fx> in-len 0) (ffi-read-str in-ptr in-len) "first-launch"))
+            (status-title
+              (cond
+                ((equal msg "btn:Test Interactive Button")
+                 "LIVE TEST PASSED — THIS PAGE IS A REAL RUNNING APP")
+                ((equal msg "btn:How Privacy Works")
+                 "PRIVACY & SECURITY — HOW THE LOCKED SANDBOX WORKS")
+                ((equal msg "btn:What Can I Build?")
+                 "QUICK IDEAS TO TRY IN THE AI BUILDER")
+                (t
+                 "LIVE INTERACTIVE DEMO — CLICK A BUTTON BELOW")))
             (detail
               (cond
-                ((equal msg "btn:Inspect 3 Sandbox Capabilities")
-                 "Active Sandbox Capabilities (3 ONLY): [1] ui_patch_aml (declarative AML UI) | [2] drive_kv_rw (origin-scoped AOSOPFS1 KV) | [3] i2p_msg (.b32.i2p peer messaging). Zero raw sockets, zero clearnet, zero OS shell.")
-                ((equal msg "btn:Test Zero-Import WASM Event")
-                 "Sandbox Ping OK! This click executed inside a zero-import, fuel-metered WebAssembly VM compiled from Alien source — zero JS, zero DOM, zero cookies.")
+                ((equal msg "btn:Test Interactive Button")
+                 "That click ran locally inside this app's locked WebAssembly sandbox — zero JavaScript, zero cookies, zero internet requests. Now click ENCRYPTED CHAT or PRIVATE NOTES on the right to build a brand-new app live!")
+                ((equal msg "btn:How Privacy Works")
+                 "Every app only gets 3 locked permissions: [1] draw its own screen, [2] save its own private data on your machine, and [3] send encrypted messages to .b32.i2p peers you choose. Regular websites (http/https) are blocked so your real IP never leaks.")
+                ((equal msg "btn:What Can I Build?")
+                 "Try typing in the AI Builder on the right: 'Build a dark encrypted chat', 'Build a private notes vault', or 'Make an anonymous board'. Or open CONNECT AI to plug in Claude Code or Cursor for custom apps with instant live reload.")
+                ((or (equal msg "first-launch") (equal msg "desktop-open") (equal msg "tab-new")
+                     (equal msg "tab-switch") (equal msg "tab-respawn") (equal msg "desktop-reload")
+                     (equal msg "return-to-welcome") (equal msg "history-back") (equal msg "history-forward"))
+                 "This welcome screen is itself a live sandboxed app — not a static webpage. Click a button below to test it, or hit one of the Quick Starters on the right to replace this page with your own app in under a second.")
                 (t
-                 (cat "Live Sandbox Input: " msg " - click a button below or chat with the Agent sidebar to fork and rewrite this page live."))))
+                 (cat "Live Input: " msg " — this welcome screen is a live sandboxed app. Click a button below or pick a Quick Starter on the right."))))
             (aml (cat "(aml 1 (head (title \"Welcome to Alien Browser\") (caps none) "
-                      "(theme (style p (bg #090c10) (fg #d8e0e7) (pad 18px)))) "
+                      "(theme "
+                      "(style p (bg #090c10) (fg #d8e0e7) (pad 20px)) "
+                      "(style card (bg #10151c) (fg #d8e0e7) (pad 12px)) "
+                      "(style status (bg #0c1712) (fg #cde8d6) (pad 12px)))) "
                       "(view (page :style p "
                       "(h1 \"Welcome to Alien Browser\") "
-                      "(p \"A zero-clearnet, peer-to-peer WebAssembly app-net over I2P (.b32.i2p). Every page is a forkable, zero-import WASM app - no cookies, no trackers, no raw OS access.\") "
-                      "(p \"Step 1 - Fork This App: Click Fork App above, or just message the Agent Chat sidebar (the Agent auto-forks read-only apps for you).\") "
-                      "(p \"Step 2 - Build by Chat: Ask the Agent for a dark encrypted I2P chat, a private P2P notes vault, or an anonymous board. Offline Q8_0+LoRA compiles your .aln to zero-import wasm32 in ~100ms.\") "
-                      "(p \"Step 3 - Own & Seed It: Every save persists to crash-atomic dual-slot AOSOPFS1 storage ready to share over local i2pd SAMv3 (127.0.0.1:7656).\") "
-                      "(p \"" detail "\") "
-                      "(btn \"Test Zero-Import WASM Event\") "
-                      "(btn \"Inspect 3 Sandbox Capabilities\"))))"))
+                      "(p \"A private peer-to-peer browser where every page is a self-contained app you can clone, customize with AI, and share directly over I2P — no servers, no trackers, no accounts.\") "
+                      "(box :style card "
+                      "(h2 \"1. START IN 10 SECONDS\") "
+                      "(p \"Click ENCRYPTED CHAT, PRIVATE NOTES, or ANON BOARD in the AI Builder panel on the right — or type what you want in plain English and hit BUILD.\")) "
+                      "(box :style card "
+                      "(h2 \"2. EVERY PAGE IS AN APP YOU OWN\") "
+                      "(p \"Click CLONE APP above (or ask the AI) to make an editable copy at your own .b32.i2p address. Open CODE (.ALN) on the right to tweak the code yourself.\")) "
+                      "(box :style card "
+                      "(h2 \"3. PRIVATE & LOCKED DOWN BY DEFAULT\") "
+                      "(p \"Regular http/https websites are blocked so your real IP never leaks. Every app runs inside a locked box with zero access to your files, passwords, or operating system.\")) "
+                      "(box :style status "
+                      "(h3 \"" status-title "\") "
+                      "(p \"" detail "\")) "
+                      "(hstack "
+                      "(btn \"Test Interactive Button\") "
+                      "(btn \"How Privacy Works\") "
+                      "(btn \"What Can I Build?\")))))"))
             (n (len aml)))
        (if (fx> n out-cap)
          -1

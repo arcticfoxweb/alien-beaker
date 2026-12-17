@@ -21,6 +21,9 @@ public static class AmlSafeRenderer
     private static readonly IBrush DefaultBg = new SolidColorBrush(Color.Parse("#090c10"));
     private static readonly IBrush DefaultFg = new SolidColorBrush(Color.Parse("#d8e0e7"));
     private static readonly IBrush HeadingFg = new SolidColorBrush(Color.Parse("#f0b849"));
+    private static readonly IBrush SubHeadingFg = new SolidColorBrush(Color.Parse("#56c77e"));
+    private static readonly IBrush CardAccentBorder = new SolidColorBrush(Color.Parse("#d99b26"));
+    private static readonly IBrush StatusAccentBorder = new SolidColorBrush(Color.Parse("#3fa364"));
     private static readonly IBrush AccentBg = new SolidColorBrush(Color.Parse("#1b1508"));
     private static readonly IBrush AccentBorder = new SolidColorBrush(Color.Parse("#d99b26"));
     private static readonly IBrush AccentFg = new SolidColorBrush(Color.Parse("#f0b849"));
@@ -139,27 +142,59 @@ public static class AmlSafeRenderer
                 };
             }
             case "vbox":
+            case "vstack":
+            case "box":
             {
-                var panel = new StackPanel { Orientation = Orientation.Vertical, Spacing = 10 };
+                var panel = new StackPanel { Orientation = Orientation.Vertical, Spacing = 8 };
                 foreach (var child in node.Children)
                     panel.Children.Add(BuildControl(child, styles, fg, onEvent));
-                return bg is not null
-                    ? new Border
+                if (bg is null) return panel;
+
+                var isStatus = string.Equals(node.StyleName, "status", StringComparison.OrdinalIgnoreCase);
+                var isAccent = string.Equals(node.StyleName, "card", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(node.StyleName, "step", StringComparison.OrdinalIgnoreCase);
+                var borderBrush = isStatus ? StatusAccentBorder : (isAccent ? BorderCol : BorderCol);
+                var leftRail = isStatus ? StatusAccentBorder : (isAccent ? CardAccentBorder : null);
+
+                if (leftRail is not null)
+                {
+                    var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("3,*") };
+                    var rail = new Border { Background = leftRail };
+                    Grid.SetColumn(rail, 0);
+                    var inner = new Border { Padding = new Thickness(pad), Child = panel };
+                    Grid.SetColumn(inner, 1);
+                    grid.Children.Add(rail);
+                    grid.Children.Add(inner);
+                    return new Border
                     {
                         Background = bg,
-                        BorderBrush = BorderCol,
+                        BorderBrush = borderBrush,
                         BorderThickness = new Thickness(1),
-                        Padding = new Thickness(pad),
                         CornerRadius = new CornerRadius(0),
-                        Child = panel,
-                    }
-                    : panel;
+                        Child = grid,
+                    };
+                }
+
+                return new Border
+                {
+                    Background = bg,
+                    BorderBrush = borderBrush,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(pad),
+                    CornerRadius = new CornerRadius(0),
+                    Child = panel,
+                };
             }
             case "hbox":
+            case "hstack":
             {
-                var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+                var panel = new WrapPanel { Orientation = Orientation.Horizontal };
                 foreach (var child in node.Children)
-                    panel.Children.Add(BuildControl(child, styles, fg, onEvent));
+                {
+                    var ctrl = BuildControl(child, styles, fg, onEvent);
+                    ctrl.Margin = new Thickness(0, 0, 8, 8);
+                    panel.Children.Add(ctrl);
+                }
                 return bg is not null
                     ? new Border
                     {
@@ -177,9 +212,29 @@ public static class AmlSafeRenderer
                 {
                     Text = node.Text,
                     FontFamily = MonoFont,
-                    FontSize = 20,
+                    FontSize = 21,
                     FontWeight = FontWeight.Bold,
                     Foreground = st?.FgHex is not null ? fg : HeadingFg,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+            case "h2":
+                return new SelectableTextBlock
+                {
+                    Text = node.Text,
+                    FontFamily = MonoFont,
+                    FontSize = 13,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = st?.FgHex is not null ? fg : HeadingFg,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+            case "h3":
+                return new SelectableTextBlock
+                {
+                    Text = node.Text,
+                    FontFamily = MonoFont,
+                    FontSize = 12,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = st?.FgHex is not null ? fg : SubHeadingFg,
                     TextWrapping = TextWrapping.Wrap,
                 };
             case "p":
@@ -229,7 +284,11 @@ public static class AmlSafeRenderer
                 tb.KeyDown += (_, e) =>
                 {
                     if (e.Key == Avalonia.Input.Key.Enter)
-                        onEvent(tb.Text ?? string.Empty);
+                    {
+                        var clean = (tb.Text ?? string.Empty).Replace("\"", "'").Replace("\\", "/").Trim();
+                        if (!string.IsNullOrEmpty(clean))
+                            onEvent(clean);
+                    }
                 };
                 return tb;
             }

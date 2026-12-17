@@ -130,4 +130,13 @@ public partial class MainWindow : Window
         if (Vm is null) return;
         await Vm.HotReloadSourceAsync();
     }
+
+    private async void OnCopyMcpConfigClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is null) return;
+        var cb = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (cb is not null)
+            await cb.SetTextAsync(Vm.McpConfigSnippet);
+        Vm.NotifyMcpConfigCopied();
+    }
 }

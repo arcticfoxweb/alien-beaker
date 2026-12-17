@@ -18,7 +18,7 @@ public sealed class ChatMessageViewModel
     public bool IsUser { get; init; }
     public bool IsError { get; init; }
 
-    public string RoleTag => IsError ? "!! FAULT" : (IsUser ? ">> OPERATOR" : ":: ALIEN AGENT");
+    public string RoleTag => IsError ? "BUILD ERROR" : (IsUser ? "YOU" : "ALIEN AI");
     public string BubbleBackground => IsError ? "#1b0b0b" : (IsUser ? "#11161d" : "#0b0f14");
     public string BubbleBorder => IsError ? "#d94040" : (IsUser ? "#d99b26" : "#3fa364");
     public string RoleForeground => IsError ? "#f26b6b" : (IsUser ? "#f0b849" : "#56c77e");
@@ -58,10 +58,10 @@ public sealed class BrowserTabViewModel : INotifyPropertyChanged
         set { _driveAddr = value; OnPropertyChanged(); OnPropertyChanged(nameof(ShortAddr)); }
     }
 
-    public string Name { get => _name; set { _name = value; OnPropertyChanged(); OnPropertyChanged(nameof(TabHeader)); } }
+    public string Name { get => _name; set { _name = value; OnPropertyChanged(); OnPropertyChanged(nameof(TabHeader)); OnPropertyChanged(nameof(TabTooltip)); } }
     public string Version { get => _version; set { _version = value; OnPropertyChanged(); } }
-    public int Gen { get => _gen; set { _gen = value; OnPropertyChanged(); OnPropertyChanged(nameof(TabHeader)); } }
-    public bool Writable { get => _writable; set { _writable = value; OnPropertyChanged(); OnPropertyChanged(nameof(TabHeader)); } }
+    public int Gen { get => _gen; set { _gen = value; OnPropertyChanged(); OnPropertyChanged(nameof(TabHeader)); OnPropertyChanged(nameof(TabTooltip)); } }
+    public bool Writable { get => _writable; set { _writable = value; OnPropertyChanged(); OnPropertyChanged(nameof(TabHeader)); OnPropertyChanged(nameof(TabTooltip)); } }
     public string Aml { get => _aml; set { _aml = value; OnPropertyChanged(); } }
     public string AppAln { get => _appAln; set { _appAln = value; OnPropertyChanged(); } }
     public string PngB64 { get => _pngB64; set { _pngB64 = value; OnPropertyChanged(); } }
@@ -96,7 +96,8 @@ public sealed class BrowserTabViewModel : INotifyPropertyChanged
     public string TabBorderBrush => IsActive ? "#34414f" : "#1e262e";
 
     public string ShortAddr => DriveAddr.Length >= 16 ? $"{DriveAddr[..12]}..b32.i2p" : DriveAddr;
-    public string TabHeader => $"[S{SlotIdx}] {Name} g{Gen}{(Writable ? " *" : "")}";
+    public string TabHeader => $"{Name}{(Writable ? " •" : "")}";
+    public string TabTooltip => $"Tab {SlotIdx + 1} · {Name} (v{Gen}) · {(Writable ? "Editable local copy" : "Read-only — click CLONE APP to edit")}\n{DriveAddr}";
 
     public void RecordHistory(string addr)
     {
@@ -163,20 +164,22 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     private bool _isDrawerOpen = true;
     private int _sidebarTabIndex; // 0 = Agent Chat (default), 1 = Source (.aln), 2 = MCP Config
     private bool _isBusy;
-    private string _i2pStatusText = "I2P SAMv3 127.0.0.1:7656 · PROBE";
-    private string _telemetryText = "Ready — zero-import WASM sandbox";
+    private string _i2pStatusText = "I2P: CHECKING...";
+    private string _i2pStatusTooltip = "Checking local I2P router at 127.0.0.1:7656...";
+    private string _copyMcpButtonLabel = "COPY MCP CONFIG";
+    private string _telemetryText = "Ready — sandbox locked";
     private string _bannerText = string.Empty;
     private bool _hasBanner;
-    private string _footerFingerprint = "SHA-256: —";
+    private string _footerFingerprint = "Zero trackers · Regular web blocked";
 
     public MainWindowViewModel(AlienBackendClient backend)
     {
         _backend = backend;
         ChatMessages.Add(new ChatMessageViewModel
         {
-            Role = "Alien Agent",
-            Body = "Welcome to Alien Browser! This sidebar works like Cursor for decentralized .b32.i2p WASM apps. Ask me to turn the current page into a dark encrypted I2P chat, a P2P notes vault, or an anonymous board — I'll auto-fork if needed, compile to zero-import wasm32 in ~100ms, and hot-reload live.",
-            Meta = "Offline Q8_0 + .b32.i2p LoRA ready · MCP: alien-browser-mcp",
+            Role = "Alien AI",
+            Body = "Pick a Quick Starter below or tell me what kind of private app you want. I'll automatically clone this page into your own copy, compile it in under a second, and show it live on the left.",
+            Meta = "Offline AI ready · Plug in Claude/Cursor in CONNECT AI",
             IsUser = false,
         });
     }
@@ -197,9 +200,9 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
         "}";
 
     public string SkillPackHint =>
-        "Skill Pack: ~/.agents/skills/alien-browser/SKILL.md\n" +
-        "Live Hot-Reload Watching: " + DrivesWatchPath + "\n" +
-        "Edit any <addr>.b32.i2p/app.aln in VS Code/Cursor OR call hot_reload_and_seed via MCP to auto-repaint live.";
+        "Live auto-reload folder:\n" + DrivesWatchPath + "\n\n" +
+        "Save any <address>.b32.i2p/app.aln file in VS Code or Cursor and Alien Browser recompiles & refreshes automatically.\n" +
+        "Agent skill guide: skills/alien-browser/SKILL.md";
 
     public BrowserTabViewModel? ActiveTab
     {
@@ -256,8 +259,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
         }
     }
 
-    public string RenderModeButtonLabel => UsePixelMode ? "VIEW: PIXEL" : "VIEW: AML";
-    public string TabSlotSummary => $"SLOTS {Tabs.Count}/8";
+    public string RenderModeButtonLabel => UsePixelMode ? "RAW PIXELS" : "UI VIEW";
+    public string TabSlotSummary => $"TABS {Tabs.Count}/8";
     public bool CanAddTab => Tabs.Count < 8;
     public bool CanGoBack => ActiveTab?.CanGoBack == true;
     public bool CanGoForward => ActiveTab?.CanGoForward == true;
@@ -317,6 +320,28 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
         private set { _i2pStatusText = value; OnPropertyChanged(); }
     }
 
+    public string I2pStatusTooltip
+    {
+        get => _i2pStatusTooltip;
+        private set { _i2pStatusTooltip = value; OnPropertyChanged(); }
+    }
+
+    public string CopyMcpButtonLabel
+    {
+        get => _copyMcpButtonLabel;
+        private set { _copyMcpButtonLabel = value; OnPropertyChanged(); }
+    }
+
+    public void NotifyMcpConfigCopied()
+    {
+        CopyMcpButtonLabel = "COPIED TO CLIPBOARD";
+        _ = Task.Delay(2000).ContinueWith(_ =>
+        {
+            if (!_disposed)
+                Dispatcher.UIThread.Post(() => CopyMcpButtonLabel = "COPY MCP CONFIG");
+        });
+    }
+
     public string TelemetryText
     {
         get => _telemetryText;
@@ -354,8 +379,11 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
             _backend.Start();
             var status = await _backend.GetI2pStatusAsync(ct);
             I2pStatusText = status.SamReachable
-                ? $"I2P SAMv3 {status.SamHost}:{status.SamPort} · LIVE"
-                : $"I2P SAMv3 {status.SamHost}:{status.SamPort} · LOCAL";
+                ? "I2P: ONLINE"
+                : "I2P: LOCAL MODE";
+            I2pStatusTooltip = status.SamReachable
+                ? $"Connected to local I2P router (SAMv3 {status.SamHost}:{status.SamPort}) — peer sharing active."
+                : $"Local mode — no I2P router running on {status.SamHost}:{status.SamPort} yet. Building & editing apps works 100% offline; start i2pd anytime to share with peers.";
 
             var list = await _backend.ListDrivesAsync(ct);
             Tabs.Clear();
@@ -403,8 +431,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
             if (addr.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                 || addr.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             {
-                ShowError("CLEARNET BLOCKED (Fail-Closed)",
-                    $"Alien Browser refuses clearnet URLs ('{addr}'). Only canonical 52-char .b32.i2p drives are permitted.");
+                ShowError("CLEARNET BLOCKED (PRIVACY SHIELD)",
+                    $"Alien Browser blocks regular websites ('{addr}') so your real IP never leaks. Only private .b32.i2p app addresses can open here.");
                 return;
             }
 
@@ -429,7 +457,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     {
         if (Tabs.Count >= 8)
         {
-            BannerText = "MAX SLOTS REACHED (8/8): AlienOS BrowserShell isolates at most 8 concurrent tab slots. Close a tab first.";
+            BannerText = "MAX TABS REACHED (8/8): Close a tab first — Alien Browser isolates up to 8 sandboxed tabs at once.";
             return;
         }
         BannerText = string.Empty;
@@ -593,12 +621,12 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
             var forkName = string.IsNullOrWhiteSpace(newName) ? $"{ActiveTab.Name}_fork" : newName.Trim();
             var snap = await _backend.ForkDriveAsync(ActiveTab.DriveAddr, forkName, keySeed, "forked-local", ct);
             UpsertAndActivateTab(snap);
-            TelemetryText = $"Forked -> {ActiveTab.ShortAddr} (writable local .b32.i2p drive)";
+            TelemetryText = $"Cloned into your own editable copy ({ActiveTab.Name})";
             ChatMessages.Add(new ChatMessageViewModel
             {
-                Role = "Alien Agent",
-                Body = $"Forked into writable local drive `{ActiveTab.Name}` ({ActiveTab.ShortAddr}). Tell me what to build or switch to the Source tab to edit `app.aln` directly.",
-                Meta = $"tool: fork_drive · gen={ActiveTab.Gen} · writable=true",
+                Role = "Alien AI",
+                Body = $"Cloned this app into your own editable copy (`{ActiveTab.Name}`). Tell me what to build next, or switch to CODE (.ALN) to edit it yourself.",
+                Meta = $"New private address: {ActiveTab.ShortAddr} · rev {ActiveTab.Gen}",
             });
         }
         catch (Exception ex)
@@ -630,9 +658,9 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
             var t = ActiveTab;
             ChatMessages.Add(new ChatMessageViewModel
             {
-                Role = "Alien Agent",
-                Body = $"Active app `{t.Name}` (v{t.Version}, gen {t.Gen}) lives at {t.DriveAddr}. Its zero-import WASM binary is {t.WasmBytes:N0} B, last render used {t.FuelUsed:N0} fuel, and only 3 capabilities are permitted (ui_patch_aml, drive_kv_rw, i2p_msg). Click the Source (.aln) tab to inspect or edit the code directly.",
-                Meta = $"tool: inspect_drive · SHA-256 {(t.ContentRoot.Length >= 12 ? t.ContentRoot[..12] : t.ContentRoot)}..",
+                Role = "Alien AI",
+                Body = $"You're viewing `{t.Name}` (version {t.Gen}) at {t.ShortAddr}. It's a self-contained {Math.Max(1, t.WasmBytes / 1024)} KB sandboxed app that can only draw its own screen, save its own local data, and send encrypted .b32.i2p messages. Click CODE (.ALN) above to inspect or edit it.",
+                Meta = $"Locked sandbox · 0 host imports · SHA-256 {(t.ContentRoot.Length >= 12 ? t.ContentRoot[..12] : t.ContentRoot)}..",
             });
             return;
         }
@@ -676,12 +704,12 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
                 return;
             }
             UpsertAndActivateTab(snap);
-            TelemetryText = $"Q8_0+LoRA ({snap.Template}) -> wasm32 {snap.WasmBytes:N0} B in {snap.CompileMs} ms | fuel={snap.FuelUsed:N0} | gen={snap.Gen}";
+            TelemetryText = $"Built `{snap.Name}` ({Math.Max(1, snap.WasmBytes / 1024)} KB) in {snap.CompileMs} ms · rev {snap.Gen} · Sandbox locked";
             ChatMessages.Add(new ChatMessageViewModel
             {
-                Role = "Alien Agent",
-                Body = $"Compiled and hot-reloaded `{snap.Name}` using `{snap.Template}`! Verified 0 host imports in the WASM sandbox and saved crash-atomic AOSOPFS1 gen {snap.Gen}.",
-                Meta = $"Q8_0+LoRA -> wasm32 {snap.WasmBytes:N0} B in {snap.CompileMs} ms · fuel={snap.FuelUsed:N0} · 0 imports",
+                Role = "Alien AI",
+                Body = $"Done! Built and live-reloaded `{snap.Name}` on the left. Try typing in the app or clicking its buttons — or open CODE (.ALN) to customize it further.",
+                Meta = $"Template: {snap.Template} · {Math.Max(1, snap.WasmBytes / 1024)} KB app compiled in {snap.CompileMs} ms · Sandbox locked",
             });
         }
         catch (Exception ex)
@@ -723,12 +751,12 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
                 return;
             }
             UpsertAndActivateTab(snap);
-            TelemetryText = $"Hot-Reloaded -> wasm32 {snap.WasmBytes:N0} B in {snap.CompileMs} ms | fuel={snap.FuelUsed:N0} | gen={snap.Gen}";
+            TelemetryText = $"Rebuilt `{snap.Name}` ({Math.Max(1, snap.WasmBytes / 1024)} KB) in {snap.CompileMs} ms · rev {snap.Gen}";
             ChatMessages.Add(new ChatMessageViewModel
             {
-                Role = "Alien Agent",
-                Body = $"Manual `.aln` edit compiled & hot-reloaded cleanly (gen {snap.Gen}).",
-                Meta = $"wasm32 {snap.WasmBytes:N0} B in {snap.CompileMs} ms · fuel={snap.FuelUsed:N0}",
+                Role = "Alien AI",
+                Body = $"Your code changes compiled cleanly and updated `{snap.Name}` live (rev {snap.Gen}).",
+                Meta = $"{Math.Max(1, snap.WasmBytes / 1024)} KB app · {snap.CompileMs} ms compile · Sandbox locked",
             });
         }
         catch (Exception ex)
@@ -829,9 +857,11 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     private void RefreshTelemetry()
     {
         if (ActiveTab is null) return;
-        TelemetryText = $"SLOT S{ActiveTab.SlotIdx} (g{ActiveTab.SlotGen}) | wasm={ActiveTab.WasmBytes:N0} B | compile={ActiveTab.CompileMs} ms | fuel={ActiveTab.FuelUsed:N0} | drive_gen={ActiveTab.Gen} | 0 IMPORTS";
-        var rootShort = ActiveTab.ContentRoot.Length >= 16 ? ActiveTab.ContentRoot[..16] : ActiveTab.ContentRoot;
-        FooterFingerprint = $"SHA256:{rootShort}.. | CAPS:ui_patch+kv+i2p | CLEARNET:DENIED";
+        var kb = Math.Max(1, ActiveTab.WasmBytes / 1024);
+        var buildPart = ActiveTab.CompileMs > 0 ? $" · Built in {ActiveTab.CompileMs} ms" : "";
+        TelemetryText = $"Tab {ActiveTab.SlotIdx + 1} · {ActiveTab.Name} (v{ActiveTab.Gen}) · {kb} KB app{buildPart} · Sandbox: Locked";
+        var rootShort = ActiveTab.ContentRoot.Length >= 10 ? ActiveTab.ContentRoot[..10] : ActiveTab.ContentRoot;
+        FooterFingerprint = $"Zero trackers · Regular web blocked · ID:{rootShort}";
     }
 
     private void ShowError(string title, string detail)

@@ -39,7 +39,8 @@ public sealed class HeadlessE2ETests
             Assert.EndsWith(".b32.i2p", seedAddr);
             Assert.Equal(60, seedAddr.Length);
             Assert.Contains("Welcome to Alien Browser", vm.ActiveTab.Aml);
-            Assert.Contains("127.0.0.1:7656", vm.I2pStatusText);
+            Assert.Contains("I2P:", vm.I2pStatusText);
+            Assert.Contains("127.0.0.1:7656", vm.I2pStatusTooltip);
             Assert.True(vm.IsAgentTabActive);
             Assert.Single(vm.ChatMessages);
 
@@ -55,9 +56,9 @@ public sealed class HeadlessE2ETests
             }
 
             // 2. Test interactive button inside the Welcome landing page WASM app!
-            await vm.DispatchWasmEventAsync("btn:Inspect 3 Sandbox Capabilities");
+            await vm.DispatchWasmEventAsync("btn:How Privacy Works");
             Dispatcher.UIThread.RunJobs();
-            Assert.Contains("Active Sandbox Capabilities (3 ONLY)", vm.ActiveTab.Aml);
+            Assert.Contains("PRIVACY & SECURITY", vm.ActiveTab.Aml);
 
             // 3. Clearnet URL MUST be rejected fail-closed with explicit security banner
             await vm.NavigateAsync("https://example.com");
@@ -100,12 +101,13 @@ public sealed class HeadlessE2ETests
             // Verify native Avalonia controls rendered the mutated dark chat app & interactive WASM button works
             var viewport = win.FindControl<ContentControl>("AppViewport");
             Assert.NotNull(viewport);
-            var guestBtn = viewport!.GetVisualDescendants().OfType<Button>().Single();
-            Assert.Equal("Send Encrypted .b32.i2p DM", guestBtn.Content);
+            var guestBtn = viewport!.GetVisualDescendants().OfType<Button>()
+                .Single(b => Equals(b.Content, "Send Encrypted .b32.i2p DM"));
+            Assert.Single(viewport.GetVisualDescendants().OfType<TextBox>());
 
             await vm.DispatchWasmEventAsync((string)guestBtn.Tag!);
             Dispatcher.UIThread.RunJobs();
-            Assert.Contains("btn:Send Encrypted .b32.i2p DM", vm.ActiveTab.Aml);
+            Assert.Contains("Action confirmed (Send Encrypted .b32.i2p DM)", vm.ActiveTab.Aml);
 
             // Capture screenshot #2: Post-Agent-Chat mutated Dark I2P Chat + full Cursor chat history!
             win.UpdateLayout();
@@ -121,7 +123,7 @@ public sealed class HeadlessE2ETests
             // 6. Toggle live to Alien BrowserShell PNG pixel-blit mode & verify Image control renders
             vm.UsePixelMode = true;
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal("VIEW: PIXEL", vm.RenderModeButtonLabel);
+            Assert.Equal("RAW PIXELS", vm.RenderModeButtonLabel);
             Assert.Single(viewport.GetVisualDescendants().OfType<Image>());
 
             // 7. Switch to Source (.aln) tab & verify broken .aln catches compiler error cleanly
@@ -300,7 +302,7 @@ public sealed class HeadlessE2ETests
             Dispatcher.UIThread.RunJobs();
 
             Assert.Single(vm.Tabs);
-            Assert.Equal("SLOTS 1/8", vm.TabSlotSummary);
+            Assert.Equal("TABS 1/8", vm.TabSlotSummary);
             Assert.Equal(0, vm.ActiveTab!.SlotIdx);
             var tab0Id = vm.ActiveTab.TabId;
             var seedAddr = vm.ActiveTab.DriveAddr;
@@ -309,7 +311,7 @@ public sealed class HeadlessE2ETests
             await vm.NewTabAsync();
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(2, vm.Tabs.Count);
-            Assert.Equal("SLOTS 2/8", vm.TabSlotSummary);
+            Assert.Equal("TABS 2/8", vm.TabSlotSummary);
             Assert.Equal(1, vm.ActiveTab!.SlotIdx);
             var tab1Id = vm.ActiveTab.TabId;
             Assert.NotEqual(tab0Id, tab1Id);

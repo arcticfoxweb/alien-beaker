@@ -35,7 +35,7 @@ public static partial class AmlParser
 
     public static readonly HashSet<string> AllowedViewTags = new(StringComparer.Ordinal)
     {
-        "page", "h1", "p", "btn", "input", "vbox", "hbox",
+        "page", "h1", "h2", "h3", "p", "btn", "input", "vbox", "hbox", "vstack", "hstack", "box",
     };
 
     [GeneratedRegex("^#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$", RegexOptions.CultureInvariant)]

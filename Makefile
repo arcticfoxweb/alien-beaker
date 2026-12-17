@@ -3,7 +3,7 @@ ALIEN_BIN := $(ALIEN_DIR)/build/alien
 ALIEN_RUN := $(ALIEN_DIR)/build/alien-run
 ALIEN_LIB := $(ALIEN_DIR)/lib
 
-.PHONY: bootstrap lib-overlay verify mcp-bin test clean
+.PHONY: bootstrap bootstrap-i2pd lib-overlay verify mcp-bin test test-live-i2pd clean
 
 bootstrap:
 	@set -euo pipefail; \
@@ -48,6 +48,17 @@ test: verify lib-overlay
 	python3 scripts/colab_train_alien_lora.py --dry-run
 	$(MAKE) mcp-bin
 	printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | ./build/alien-beaker-mcp --call xa-cli-main | grep -q "hot_reload_and_seed" && echo "[PASS] build/alien-beaker-mcp stdio smoke OK"
+
+bootstrap-i2pd:
+	@set -euo pipefail; \
+	mkdir -p vendor/i2pd/debs; \
+	cd vendor/i2pd/debs; \
+	apt-get download i2pd libboost-filesystem1.83.0 libboost-program-options1.83.0 libminiupnpc17; \
+	for deb in *.deb; do dpkg-deb -x "$$deb" ..; done; \
+	rm -rf ../debs
+
+test-live-i2pd:
+	./scripts/test_live_i2pd.sh
 
 clean:
 	rm -rf build

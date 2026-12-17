@@ -11,7 +11,9 @@ A Beaker-Browser-style decentralized P2P WASM app-net built natively in **Alien*
 
 ## Quickstart
 ```bash
-make bootstrap   # shallow-clone pinned alienlang/alien and build native compiler
-make test        # run all AB-T1..AB-T6 gates (wasm32, drive store, SAMv3, sandbox, MCP, Q8_0 LoRA E2E, Colab dry-run)
-make mcp-bin     # build standalone zero-libc MCP stdio server (build/alien-beaker-mcp)
+make bootstrap        # shallow-clone pinned alienlang/alien and build native compiler
+make bootstrap-i2pd   # rootless userspace install of i2pd 2.49.0 into vendor/i2pd/ (no sudo)
+make test             # run all AB-T1..AB-T6 gates (wasm32, drive store, SAMv3, sandbox, MCP, Q8_0 LoRA E2E, Colab dry-run)
+make test-live-i2pd   # run pure-Alien --acr --strict-types two-peer WASM drive transfer over live i2pd SAMv3
+make mcp-bin          # build standalone zero-libc MCP stdio server (build/alien-beaker-mcp)
 ```

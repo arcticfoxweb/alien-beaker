@@ -15,7 +15,7 @@
           SamStream make-samstream samstream-fd samstream-peer-dest
           i2p-b64-decode sam-parse-kv sam-read-line sam-write-all sam-read-exact
           sam-connect-loopback sam-hello sam-dest-generate
-          sam-session-create sam-session-close sam-naming-lookup
+          sam-session-create sam-session-create-opts sam-session-close sam-naming-lookup
           sam-stream-accept sam-stream-connect sam-stream-close
           sam-send-drive sam-recv-drive)
 
@@ -187,15 +187,18 @@
                             (res/Err (cat "ERR_SAM_DEST: " line))))))))))))
          (progn (net/acr-tcp-close fd) out)))))
 
-  ;; 3. SESSION CREATE STYLE=STREAM ID=<session-id> DESTINATION=<priv-dest-or-TRANSIENT>
+  ;; 3. SESSION CREATE STYLE=STREAM ID=<session-id> DESTINATION=<priv-dest-or-TRANSIENT> [extra-opts]
   ;;    Keeps control socket open for the lifetime of the I2P session (SAMv3 requirement!).
-  (def sam-session-create ((host str) (port i64) (session-id str) (priv-dest str) (timeout-ms i64))
+  (def sam-session-create-opts ((host str) (port i64) (session-id str) (priv-dest str)
+                                (extra-opts str) (timeout-ms i64))
       -> (res/Result SamSession str) !io
     (match (sam-connect-loopback host port timeout-ms)
       ((res/Err e) (res/Err e))
       ((res/Ok fd)
        (let* ((dest-arg (if (fx> (len priv-dest) 0) priv-dest "TRANSIENT"))
-              (cmd (cat "SESSION CREATE STYLE=STREAM ID=" session-id " DESTINATION=" dest-arg " SIGNATURE_TYPE=7\n"))
+              (tail (if (fx> (len extra-opts) 0) (cat " " extra-opts) ""))
+              (cmd (cat "SESSION CREATE STYLE=STREAM ID=" session-id
+                        " DESTINATION=" dest-arg " SIGNATURE_TYPE=7" tail "\n"))
               (out
                 (match (sam-hello fd timeout-ms)
                   ((res/Err e) (res/Err e))
@@ -215,6 +218,10 @@
          (match out
            ((res/Ok _) out)
            ((res/Err _) (progn (net/acr-tcp-close fd) out)))))))
+
+  (def sam-session-create ((host str) (port i64) (session-id str) (priv-dest str) (timeout-ms i64))
+      -> (res/Result SamSession str) !io
+    (sam-session-create-opts host port session-id priv-dest "" timeout-ms))
 
   (def sam-session-close ((sess SamSession)) -> bool !io
     (net/acr-tcp-close (samsession-ctrl-fd sess)))

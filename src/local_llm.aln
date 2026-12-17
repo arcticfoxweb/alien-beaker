@@ -1,0 +1,411 @@
+;;; src/local_llm.aln -- Pure-Alien Offline GGUF v3 + Q8_0 LoRA Intelligence (`ml_mobile`)
+;;; Zero Python, zero C FFI, zero clearnet API calls.
+;;; Uses `ml_mobile.gguf_stream` to serialize/stream-parse GGUF v3 base models and swappable
+;;; domain LoRA adapters (seeded over `.b32.i2p` Beaker Drives), and executes quantized
+;;; `Q8_0 x A8_32` GEMV inference directly via `ml_mobile.kernels_q8` to drive offline
+;;; Fork-by-Prompt Alien WASM guest-app synthesis.
+
+(module local_llm
+  (export LoraAdapter make-loraadapter loraadapter-name loraadapter-domain loraadapter-source-addr
+          loraadapter-rank loraadapter-alpha loraadapter-w-q8 loraadapter-n-rows loraadapter-n-blocks
+          LocalModel make-localmodel localmodel-name localmodel-arch localmodel-gguf-version
+          localmodel-quant-name localmodel-dim localmodel-vocab-size localmodel-w-q8
+          localmodel-n-rows localmodel-n-blocks localmodel-lora
+          ScoreResult make-scoreresult scoreresult-template-id scoreresult-template-name
+          scoreresult-scores scoreresult-used-lora scoreresult-lora-addr
+          local-llm-build-base-gguf local-llm-build-lora-gguf
+          local-llm-load-gguf local-llm-attach-lora
+          local-llm-encode-prompt-a8 local-llm-score-q8
+          local-llm-synthesize-aln)
+
+  (import result :as res)
+  (import ml_mobile.ampk_defs :as ad)
+  (import ml_mobile.gguf_stream :as gs)
+  (import ml_mobile.kernels_q8 :as kq8)
+
+  ;; IEEE-754 binary16 scale constants: 0.125 = 0x3000 (12288), 0.25 = 0x3400 (13312).
+  (def- F16-EIGHTH () -> i64 12288)
+  (def- F16-QUARTER () -> i64 13312)
+
+  ;; Swappable domain LoRA adapter loaded from a `.b32.i2p` Beaker Drive GGUF v3 bundle.
+  (struct LoraAdapter
+    (name str)
+    (domain str)
+    (source-addr str)
+    (rank i64)
+    (alpha f64)
+    (w-q8 u8-vec)
+    (n-rows i64)
+    (n-blocks i64))
+
+  ;; Base Q8_0 GGUF model with optional hot-swapped domain LoRA adapter.
+  (struct LocalModel
+    (name str)
+    (arch str)
+    (gguf-version i64)
+    (quant-name str)
+    (dim i64)
+    (vocab-size i64)
+    (w-q8 u8-vec)
+    (n-rows i64)
+    (n-blocks i64)
+    (lora (? LoraAdapter)))
+
+  ;; Quantized Q8_0 GEMV routing result across the 4 Alien WASM app archetypes.
+  (struct ScoreResult
+    (template-id i64)
+    (template-name str)
+    (scores (list f64))
+    (used-lora bool)
+    (lora-addr str))
+
+  ;; --- Pure-Alien Validation & ASCII Helpers ---
+
+  (def- b32-char? ((b i64)) -> bool
+    (or (and (fx>= b 97) (fx<= b 122))
+        (and (fx>= b 50) (fx<= b 55))))
+
+  (def- b32-prefix-ok? ((s0 str) (i i64)) -> bool
+    (if (fx>= i 52)
+      t
+      (if (b32-char? (byte s0 i))
+        (b32-prefix-ok? s0 (fx+ i 1))
+        nil)))
+
+  ;; Strict canonical 52-char RFC 4648 base32 + ".b32.i2p" provenance validator.
+  (def- valid-b32-addr? ((addr str)) -> bool
+    (and (fx= (len addr) 60)
+         (equal (sub addr 52 60) ".b32.i2p")
+         (b32-prefix-ok? addr 0)))
+
+  (def- ascii-lower-go ((s0 str) (i i64) (n i64) (sb !strbuf)) -> str
+    (if (fx>= i n)
+      (strbuf-to-str sb)
+      (let* ((b (byte s0 i))
+             (lo (if (and (fx>= b 65) (fx<= b 90)) (fx+ b 32) b)))
+        (ascii-lower-go s0 (fx+ i 1) n (strbuf-push-byte! sb lo)))))
+
+  (def- ascii-lower ((s0 str)) -> str
+    (ascii-lower-go s0 0 (len s0) (strbuf-new (len s0))))
+
+  ;; --- Pure-Alien KV helpers for gs/gguf-write-v3 ---
+
+  (def- kv-str ((k str) (v str)) -> gs/GgufKv
+    (gs/make-ggufkv k 8 0 0 nil v 0 nil nil))
+
+  (def- kv-u32 ((k str) (v i64)) -> gs/GgufKv
+    (gs/make-ggufkv k 4 0 v t "" 0 nil nil))
+
+  (def- kv-get-str ((kvs (list gs/GgufKv)) (key str) (dflt str)) -> str
+    (let ((kv (gs/gguf-find-kv kvs key)))
+      (if (and (not (null kv)) (fx= (gs/ggufkv-vtype kv) 8))
+        (gs/ggufkv-sval kv)
+        dflt)))
+
+  (def- kv-get-int ((kvs (list gs/GgufKv)) (key str) (dflt i64)) -> i64
+    (let ((v (gs/gguf-kv-int kvs key)))
+      (if (null v) dflt v)))
+
+  ;; --- Q8_0 / A8_32 binary block encoders ---
+
+  (def- i8-byte ((v i64)) -> i64
+    (let ((c (cond ((fx> v 127) 127) ((fx< v -127) -127) (t v))))
+      (fxand c 255)))
+
+  (def- pack-q8-loop ((qs (list i64)) (i i64) (sb !strbuf)) -> str
+    (if (fx>= i 32)
+      (strbuf-to-str sb)
+      (let ((v (if (null qs) 0 (car qs)))
+            (rest (if (null qs) nil (cdr qs))))
+        (pack-q8-loop rest (fx+ i 1) (strbuf-push-byte! sb (i8-byte v))))))
+
+  ;; Pack one 34-byte Q8_0 block: 2-byte f16 scale + 32 signed int8 quants.
+  (def- pack-q8-block ((f16-scale i64) (qs (list i64))) -> str
+    (pack-q8-loop qs 0 (strbuf-push-str! (strbuf-new 34) (ad/le16 f16-scale))))
+
+  (def- sum-i64 ((xs (list i64)) (acc i64)) -> i64
+    (if (null xs) acc (sum-i64 (cdr xs) (fx+ acc (car xs)))))
+
+  ;; Pack one 36-byte AMPK A8_32 activation block: f16 scale + i16 bsum + 32 signed int8 quants.
+  (def- pack-a8-block ((f16-scale i64) (qs (list i64))) -> u8-vec
+    (let* ((bsum (fxand (sum-i64 qs 0) 65535))
+           ((sb0 !strbuf) (strbuf-push-str! (strbuf-new 36) (ad/le16 f16-scale)))
+           ((sb1 !strbuf) (strbuf-push-str! sb0 (ad/le16 bsum)))
+           (raw (pack-q8-loop qs 0 sb1)))
+      (u8-vec-copy-str (u8-vec-make 36 0) 0 raw)))
+
+  ;; --- Deterministic GGUF v3 Model & LoRA Builders ---
+  ;;
+  ;; 32-dim feature channels (matching local-llm-encode-prompt-a8):
+  ;;   0..3  : hello / minimal / starter / demo
+  ;;   4..9  : dark / chat / encrypt / dm / i2p / message
+  ;;   10..15: note / notes / vault / kv / store / scratch
+  ;;   16..21: board / feed / post / forum / social / microblog
+  ;;   22..31: bias / UI / wasm / theme / privacy / p2p channels
+
+  (def local-llm-build-base-gguf () -> str
+    (let* ((row0 (list 24 22 18 16   -6 -8 -6 -6 -2 -4   -4 -4 -4 -4 -4 -4   -4 -4 -4 -4 -4 -4   8 6 4 0 0 0 0 0 0 0))
+           (row1 (list -6 -4 -4 -4   26 30 28 24 18 22   -4 -4 -2  0 -2 -2   -4 -4 -2 -4 -2 -2   4 6 6 8 10 8 0 0 0 0))
+           (row2 (list -4 -4 -4 -4   -4 -6 -2 -4  2 -4   28 28 26 24 20 18   -4 -4 -4 -4 -4 -4   4 6 6 2 6 6 0 0 0 0))
+           (row3 (list -4 -4 -4 -4   -4 -2 -4 -4  4  4   -4 -4 -4 -2 -4 -4   28 28 24 24 20 20   4 6 6 2 4 8 0 0 0 0))
+           (raw-w (bytes-concat (list (pack-q8-block (F16-EIGHTH) row0)
+                                      (pack-q8-block (F16-EIGHTH) row1)
+                                      (pack-q8-block (F16-EIGHTH) row2)
+                                      (pack-q8-block (F16-EIGHTH) row3))))
+           (kvs (list (kv-str "general.architecture" "alien-qwen-micro")
+                      (kv-str "general.name" "alien-beaker-v0.2-q8")
+                      (kv-u32 "general.alignment" 32)
+                      (kv-u32 "alien.dim" 32)
+                      (kv-u32 "alien.vocab_size" 4)))
+           (tensors (list (gs/make-ggufwritetensor "router.weight" (list 32 4) 8 raw-w))))
+      (gs/gguf-write-v3 kvs tensors)))
+
+  ;; Build a real GGUF v3 domain LoRA adapter (e.g. "alien-wasm-ui") ready to seed in a `.b32.i2p` drive.
+  (def local-llm-build-lora-gguf ((domain str) (rank i64)) -> str
+    (let* ((d0 (list  2  2  2  2   -4 -4 -4 -4 -2 -2   -2 -2 -2 -2 -2 -2   -2 -2 -2 -2 -2 -2   2 2 2 0 0 0 0 0 0 0))
+           (d1 (list -2 -2 -2 -2   16 20 18 16 14 14    0  0  0  0  0  0   -2 -2  0 -2  0  0   6 8 8 10 12 10 0 0 0 0))
+           (d2 (list -2 -2 -2 -2    0  0  2  0  2  0   18 18 16 16 12 12   -2 -2 -2 -2 -2 -2   6 8 8 4 8 8 0 0 0 0))
+           (d3 (list -2 -2 -2 -2    0  2  0  0  4  4   -2 -2 -2  0 -2 -2   18 18 16 16 12 12   6 8 8 4 6 10 0 0 0 0))
+           (raw-d (bytes-concat (list (pack-q8-block (F16-QUARTER) d0)
+                                      (pack-q8-block (F16-QUARTER) d1)
+                                      (pack-q8-block (F16-QUARTER) d2)
+                                      (pack-q8-block (F16-QUARTER) d3))))
+           (kvs (list (kv-str "general.architecture" "alien-qwen-micro")
+                      (kv-str "general.name" (cat "lora-" domain))
+                      (kv-str "adapter.type" "lora")
+                      (kv-str "adapter.domain" domain)
+                      (kv-u32 "adapter.rank" rank)
+                      (kv-u32 "general.alignment" 32)))
+           (tensors (list (gs/make-ggufwritetensor "lora.delta" (list 32 4) 8 raw-d))))
+      (gs/gguf-write-v3 kvs tensors)))
+
+  ;; --- Streaming GGUF v3 Loader & LoRA Hot-Swap ---
+
+  (def- extract-q8-tensor ((raw str) (hdr gs/GgufHeader) (tname str))
+      -> (res/Result (pair u8-vec (pair i64 i64)) str)
+    (let ((tinfo (gs/gguf-find-tensor (gs/ggufheader-tensors hdr) tname)))
+      (cond
+        ((null tinfo)
+         (res/Err (cat "GGUF missing tensor: " tname)))
+        ((not (fx= (gs/gguftensor-dtype tinfo) 8))
+         (res/Err (cat "GGUF tensor " tname " expected Q8_0 (8), got "
+                       (gs/gguf-dtype-name (gs/gguftensor-dtype tinfo)))))
+        (t
+         (let* ((dims (gs/gguftensor-dims tinfo))
+                (off (gs/gguftensor-offset tinfo))
+                (nb-bytes (gs/gguftensor-nbytes tinfo))
+                (cols (if (null dims) 0 (car dims)))
+                (rows (if (or (null dims) (null (cdr dims))) 1 (car (cdr dims))))
+                (n-blocks (fx/ cols (kq8/q8-0-block-elems)))
+                (expected (gs/gguf-tensor-bytes 8 dims)))
+           (cond
+             ((or (fx<= cols 0) (not (fx= (fxmod cols 32) 0)))
+              (res/Err "GGUF Q8_0 cols must be a positive multiple of 32"))
+             ((or (fx< nb-bytes 0) (not (fx= nb-bytes expected)))
+              (res/Err "GGUF Q8_0 tensor byte size mismatch"))
+             ((fx> (fx+ off nb-bytes) (len raw))
+              (res/Err "GGUF tensor payload truncated"))
+             (t
+              (let* ((slice (sub raw off (fx+ off nb-bytes)))
+                     (uv (u8-vec-copy-str (u8-vec-make nb-bytes 0) 0 slice)))
+                (res/Ok (cons uv (cons rows n-blocks)))))))))))
+
+  ;; Parse and validate a GGUF v3 Q8_0 base model directly from raw bytes (memory or I2P drive).
+  (def local-llm-load-gguf ((raw str)) -> (res/Result LocalModel str)
+    (let ((pr (gs/gguf-parse-header raw)))
+      (if (not (car pr))
+        (res/Err (cat "GGUF parse failed: " (car (cdr pr))))
+        (let ((hdr (cdr (cdr pr))))
+          (if (null hdr)
+            (res/Err "GGUF parser returned nil header")
+            (let* ((kvs (gs/ggufheader-kvs hdr))
+                   (arch (kv-get-str kvs "general.architecture" "unknown"))
+                   (name (kv-get-str kvs "general.name" "unnamed-gguf"))
+                   (dim (kv-get-int kvs "alien.dim" 32))
+                   (vocab (kv-get-int kvs "alien.vocab_size" 4)))
+              (match (extract-q8-tensor raw hdr "router.weight")
+                ((res/Err e) (res/Err e))
+                ((res/Ok tp)
+                 (res/Ok (make-localmodel name arch (gs/ggufheader-version hdr)
+                                          (gs/gguf-dtype-name 8) dim vocab
+                                          (car tp) (car (cdr tp)) (cdr (cdr tp))
+                                          nil))))))))))
+
+  ;; Hot-swap a GGUF v3 Q8_0 LoRA adapter fetched from a `.b32.i2p` Beaker Drive onto a base model.
+  (def local-llm-attach-lora ((m LocalModel) (lora-raw str) (source-b32 str))
+      -> (res/Result LocalModel str)
+    (if (not (valid-b32-addr? source-b32))
+      (res/Err (cat "LoRA provenance rejected (must be valid .b32.i2p address): " source-b32))
+      (let ((pr (gs/gguf-parse-header lora-raw)))
+        (if (not (car pr))
+          (res/Err (cat "LoRA GGUF parse failed: " (car (cdr pr))))
+          (let ((hdr (cdr (cdr pr))))
+            (if (null hdr)
+              (res/Err "LoRA GGUF header nil")
+              (let* ((kvs (gs/ggufheader-kvs hdr))
+                     (arch (kv-get-str kvs "general.architecture" ""))
+                     (atype (kv-get-str kvs "adapter.type" ""))
+                     (domain (kv-get-str kvs "adapter.domain" "generic"))
+                     (name (kv-get-str kvs "general.name" "lora"))
+                     (rank (kv-get-int kvs "adapter.rank" 8)))
+                (cond
+                  ((not (equal arch (localmodel-arch m)))
+                   (res/Err (cat "LoRA architecture mismatch: " arch " != " (localmodel-arch m))))
+                  ((not (equal atype "lora"))
+                   (res/Err (cat "GGUF adapter.type must be lora, got: " atype)))
+                  (t
+                   (match (extract-q8-tensor lora-raw hdr "lora.delta")
+                     ((res/Err e) (res/Err e))
+                     ((res/Ok tp)
+                      (let ((rows (car (cdr tp)))
+                            (nblk (cdr (cdr tp))))
+                        (if (or (not (fx= rows (localmodel-n-rows m)))
+                                (not (fx= nblk (localmodel-n-blocks m))))
+                          (res/Err "LoRA tensor shape does not match base model")
+                          (let ((adp (make-loraadapter name domain source-b32 rank 0.5
+                                                       (car tp) rows nblk)))
+                            (res/Ok (make-localmodel (localmodel-name m) (localmodel-arch m)
+                                                     (localmodel-gguf-version m) (localmodel-quant-name m)
+                                                     (localmodel-dim m) (localmodel-vocab-size m)
+                                                     (localmodel-w-q8 m) (localmodel-n-rows m)
+                                                     (localmodel-n-blocks m) adp))))))))))))))))
+
+  ;; --- Prompt -> A8_32 Feature Quantizer & Pure-Alien Q8_0 GEMV Scoring ---
+
+  (def- has-sub? ((hay str) (needle str)) -> bool
+    (fx>= (string-find hay needle 0) 0))
+
+  (def- has-kw ((low str) (kw str)) -> i64
+    (if (has-sub? low kw) 24 0))
+
+  ;; Quantize prompt text into a 36-byte AMPK A8_32 activation block (scale = 0.125).
+  (def local-llm-encode-prompt-a8 ((prompt str)) -> u8-vec
+    (let* ((low (ascii-lower prompt))
+           (feats (list
+                    ;; 0..3: hello / minimal / starter / demo
+                    (has-kw low "hello") (has-kw low "minimal") (has-kw low "starter") (has-kw low "demo")
+                    ;; 4..9: dark / chat / encrypt / dm / i2p / message
+                    (has-kw low "dark") (has-kw low "chat") (has-kw low "encrypt")
+                    (has-kw low "dm") (has-kw low "i2p") (has-kw low "message")
+                    ;; 10..15: note / notes / vault / kv / store / scratch
+                    (has-kw low "note") (has-kw low "notes") (has-kw low "vault")
+                    (has-kw low "kv") (has-kw low "store") (has-kw low "scratch")
+                    ;; 16..21: board / feed / post / forum / social / microblog
+                    (has-kw low "board") (has-kw low "feed") (has-kw low "post")
+                    (has-kw low "forum") (has-kw low "social") (has-kw low "microblog")
+                    ;; 22..31: global bias + prompt traits
+                    12
+                    (has-kw low "ui")
+                    (has-kw low "wasm")
+                    (has-kw low "theme")
+                    (has-kw low "private")
+                    (has-kw low "p2p")
+                    0 0 0 0)))
+      (pack-a8-block (F16-EIGHTH) feats)))
+
+  (def- template-name ((id i64)) -> str
+    (cond
+      ((fx= id 0) "hello-minimal")
+      ((fx= id 1) "dark-encrypted-chat")
+      ((fx= id 2) "p2p-notes-vault")
+      ((fx= id 3) "i2p-board-feed")
+      (t "hello-minimal")))
+
+  (def- collect-scores ((base f32-vec) (lora (? f32-vec)) (alpha f64) (i i64) (n i64)
+                        (acc (list f64))) -> (list f64)
+    (if (fx>= i n)
+      (reverse acc)
+      (let* ((b (f32-vec-ref base i))
+             (sc (if (null lora) b (f64+ b (f64* alpha (f32-vec-ref lora i))))))
+        (collect-scores base lora alpha (fx+ i 1) n (cons sc acc)))))
+
+  (def- argmax-f64 ((xs (list f64)) (idx i64) (best-i i64) (best-v f64)) -> i64
+    (if (null xs)
+      best-i
+      (let ((v (car xs)))
+        (if (f64> v best-v)
+          (argmax-f64 (cdr xs) (fx+ idx 1) idx v)
+          (argmax-f64 (cdr xs) (fx+ idx 1) best-i best-v)))))
+
+  ;; Run real `ml_mobile.kernels_q8/q8-0-gemv` on base Q8_0 weights + optional LoRA Q8_0 delta!
+  (def local-llm-score-q8 ((m LocalModel) (prompt str)) -> ScoreResult
+    (let* ((act (local-llm-encode-prompt-a8 prompt))
+           (rows (localmodel-n-rows m))
+           (nb (localmodel-n-blocks m))
+           (base-v (kq8/q8-0-gemv (localmodel-w-q8 m) act rows nb))
+           (adp (localmodel-lora m))
+           (lora-v (if (null adp) nil (kq8/q8-0-gemv (loraadapter-w-q8 adp) act rows nb)))
+           (alpha (if (null adp) 0.0 (loraadapter-alpha adp)))
+           (scores (collect-scores base-v lora-v alpha 0 rows nil))
+           (best-i (if (null scores) 0 (argmax-f64 (cdr scores) 1 0 (car scores))))
+           (used (not (null adp)))
+           (laddr (if (null adp) "" (loraadapter-source-addr adp))))
+      (make-scoreresult best-i (template-name best-i) scores used laddr)))
+
+  ;; --- Offline Pure-Alien WASM App Synthesizer (`--strict-types --wasm-embedded`) ---
+
+  (def- safe-text-go ((s0 str) (i i64) (n i64) (sb !strbuf)) -> str
+    (if (fx>= i n)
+      (strbuf-to-str sb)
+      (let ((b (byte s0 i)))
+        (cond
+          ((or (fx= b 34) (fx= b 92) (fx= b 10) (fx= b 13) (fx< b 32) (fx> b 126))
+           (safe-text-go s0 (fx+ i 1) n (strbuf-push-byte! sb 32)))
+          (t (safe-text-go s0 (fx+ i 1) n (strbuf-push-byte! sb b)))))))
+
+  (def- safe-text ((s0 str)) -> str
+    (let ((capped (if (fx> (len s0) 72) (sub s0 0 72) s0)))
+      (safe-text-go capped 0 (len capped) (strbuf-new (len capped)))))
+
+  ;; Synthesize a complete, compilable `--strict-types --wasm-embedded` Alien WASM guest app
+  ;; steered by Q8_0 + LoRA scoring and prompt attributes (100% offline, zero API keys).
+  (def local-llm-synthesize-aln ((m LocalModel) (prompt str) (app-name str))
+      -> (pair ScoreResult str)
+    (let* ((sr (local-llm-score-q8 m prompt))
+           (tid (scoreresult-template-id sr))
+           (low (ascii-lower prompt))
+           (dark? (or (fx= tid 1) (has-sub? low "dark") (has-sub? low "night")))
+           (bg (if dark? "#0d1117" "#f8fafc"))
+           (fg (if dark? "#e6edf3" "#0f172a"))
+           (safe-name (safe-text app-name))
+           (safe-prompt (safe-text prompt))
+           (badge (cond
+                    ((fx= tid 1) "CAP-I2P-MSG :: E2E .b32.i2p ENCRYPTED CHAT")
+                    ((fx= tid 2) "CAP-DRIVE-KV :: ORIGIN-SCOPED P2P VAULT")
+                    ((fx= tid 3) "CAP-UI-PATCH :: DECENTRALIZED I2P BOARD")
+                    (t "ALIEN-BEAKER :: ZERO-IMPORT WASM APP")))
+           (cta (cond
+                  ((fx= tid 1) "Send Encrypted .b32.i2p DM")
+                  ((fx= tid 2) "Commit Note to AOSOPFS1")
+                  ((fx= tid 3) "Publish Signed Post")
+                  (t "Fork Local Drive")))
+           (lora-tag (if (scoreresult-used-lora sr)
+                       (cat "Q8_0+LoRA(" (scoreresult-template-name sr) ")")
+                       (cat "Q8_0(" (scoreresult-template-name sr) ")")))
+           (src
+             (cat
+               ";;; Offline-synthesized Alien-Beaker WASM app [" (scoreresult-template-name sr) "]\n"
+               ";;; Generated by pure-Alien local_llm (" lora-tag ") for prompt: " safe-prompt "\n\n"
+               "(def app-add ((a i64) (b i64)) -> i64\n"
+               "  (fx+ a b))\n\n"
+               "(def app-render ((in-ptr int) (in-len i64) (out-buf int) (out-cap i64)) -> i64 !ffi\n"
+               "  (cond\n"
+               "    ((or (fx< in-len 0) (fx< out-cap 0) (fx> in-len 32768) (ffi-ptr-null? in-ptr) (ffi-ptr-null? out-buf)) -1)\n"
+               "    (t\n"
+               "     (let* ((peer (if (fx> in-len 0) (ffi-read-str in-ptr in-len) \"local.b32.i2p\"))\n"
+               "            (aml (cat \"(aml 1 (head (title \\\"" safe-name "\\\") (caps none) \"\n"
+               "                      \"(theme (style p (bg " bg ") (fg " fg ") (pad 12px)))) \"\n"
+               "                      \"(view (page :style p (h1 \\\"" badge "\\\") \"\n"
+               "                      \"(p \\\"" safe-name " :: peer \" peer \"\\\") \"\n"
+               "                      \"(p \\\"Model: " lora-tag " | Prompt: " safe-prompt "\\\") \"\n"
+               "                      \"(btn \\\"" cta "\\\"))))\"))\n"
+               "            (n (len aml)))\n"
+               "       (if (fx> n out-cap)\n"
+               "         -1\n"
+               "         (progn\n"
+               "           (ffi-write-bytes out-buf out-cap aml)\n"
+               "           n))))))\n\n"
+               "(export-c \"add_i32\" app-add ((a i32) (b i32)) -> i32)\n"
+               "(export-c \"render_aml\" app-render ((in-ptr c-ptr) (in-len i32) (out-buf c-ptr) (out-cap i32)) -> i32)\n"
+               "(def main () -> i64 0)\n")))
+      (cons sr src))))

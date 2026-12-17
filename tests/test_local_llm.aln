@@ -1,0 +1,98 @@
+;;; tests/test_local_llm.aln -- AB-T6 Gate: Pure-Alien GGUF v3 + Q8_0 LoRA + Offline Fork-by-Prompt E2E
+;;; Verifies:
+;;;   1. Real GGUF v3 serialization & streaming header/tensor parsing via `ml_mobile.gguf_stream`
+;;;   2. Real Q8_0 x A8_32 quantized GEMV via `ml_mobile.kernels_q8` (base model + `.b32.i2p` LoRA hot-swap)
+;;;   3. Fail-closed LoRA validation (rejects non-.b32.i2p provenance)
+;;;   4. Full 100% offline/I2P-only Fork-by-Prompt E2E:
+;;;        load seed `.b32.i2p` drive -> MCP `fork_drive` -> pure-Alien Q8_0+LoRA `local-llm-synthesize-aln`
+;;;        for prompt "Build a dark theme encrypted i2p chat room" -> MCP `hot_reload_and_seed` -> compiles `.aln`
+;;;        to zero-import wasm32 (`--strict-types`), executes in `host_caps` sandbox, paints `AlienBrowser` PNG,
+;;;        and persists crash-atomic `AOSOPFS1` drive ready for SAMv3 I2P seeding!
+
+(import result :as res)
+(import str :as s)
+(import drive_schema :as ds)
+(import drive_store :as store)
+(import host_caps :as hc)
+(import browser_app :as app)
+(import mcp_server :as mcp)
+(import local_llm :as llm)
+
+(def- (unw a) ((r (res/Result a str))) -> a
+  (match r ((res/Ok v) v) ((res/Err e) (error e))))
+
+(def- fail ((msg str)) -> i64 !io
+  (progn (print (cat "[FAIL] test_local_llm: " msg "\n")) 1))
+
+(def xa-cli-main () -> i64 (!io !fs !exec)
+  (let* ((base-gguf (llm/local-llm-build-base-gguf))
+         (lora-gguf (llm/local-llm-build-lora-gguf "alien-wasm-ui" 8))
+         (lora-b32 (ds/b32-i2p-from-pubkey "lora-alien-wasm-ui-v0.2-pubkey"))
+         (m0 (unw (llm/local-llm-load-gguf base-gguf)))
+         (meta-ok (and (fx= (llm/localmodel-gguf-version m0) 3)
+                       (equal (llm/localmodel-quant-name m0) "Q8_0")
+                       (fx= (llm/localmodel-n-rows m0) 4)))
+         ;; Negative security check: clearnet URL MUST be rejected for LoRA provenance
+         (bad-src-rejected (match (llm/local-llm-attach-lora m0 lora-gguf "https://evil.example.com/lora.gguf")
+                             ((res/Err _) t)
+                             ((res/Ok _) nil)))
+         ;; Score prompt before & after hot-swapping `.b32.i2p` domain LoRA
+         (prompt "Build a dark theme encrypted i2p chat room")
+         (sc-base (llm/local-llm-score-q8 m0 prompt))
+         (m1 (unw (llm/local-llm-attach-lora m0 lora-gguf lora-b32)))
+         (sc-lora (llm/local-llm-score-q8 m1 prompt))
+         (base-chat-score (car (cdr (llm/scoreresult-scores sc-base))))
+         (lora-chat-score (car (cdr (llm/scoreresult-scores sc-lora))))
+         (gemv-ok (and (equal (llm/scoreresult-template-name sc-base) "dark-encrypted-chat")
+                       (equal (llm/scoreresult-template-name sc-lora) "dark-encrypted-chat")
+                       (llm/scoreresult-used-lora sc-lora)
+                       (f64> lora-chat-score base-chat-score)))
+         ;; Verify Q8_0 GEMV discriminates across distinct prompts
+         (sc-notes (llm/local-llm-score-q8 m1 "private p2p notes vault kv store"))
+         (discrim-ok (equal (llm/scoreresult-template-name sc-notes) "p2p-notes-vault"))
+         ;; End-to-End Offline Fork-by-Prompt via BeakerBrowser + MCP hot_reload_and_seed
+         (aln0 (read-file "apps/hello_drive/app.aln"))
+         (wasm0 (read-file "build/hello_drive.wasm"))
+         (aml0 (read-file "apps/hello_drive/ui.aml"))
+         (cheat (read-file "docs/ALIEN_LLM_CHEATSHEET.md"))
+         (br0 (app/browser-new 640 360 707))
+         (orig-addr (ds/b32-i2p-from-pubkey "offline-demo-seed-app-key"))
+         (orig-b (ds/drive-make-bundle "hello_drive" "0.1.0" orig-addr "" "" 1 (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0))
+         (br1 (unw (app/browser-put-drive br0 orig-b "")))
+         (st0 (mcp/mcp-state-new br1 "./vendor/alien/build/alien" "./build/lib"
+                                 "build/local_llm_work" "build/local_llm_seed" cheat))
+         (fk-res (unw (mcp/mcp-fork-drive st0 orig-addr "shadow_chat" "offline-lora-fork-key")))
+         (st1 (mcp/mcpstepres-state fk-res))
+         (fork-addr (ds/b32-i2p-from-pubkey "offline-lora-fork-key"))
+         ;; Synthesize valid Alien WASM guest app 100% offline via Q8_0 + LoRA!
+         (syn (llm/local-llm-synthesize-aln m1 prompt "shadow_chat"))
+         (gen-aln (cdr syn))
+         (hr-res (unw (mcp/mcp-hot-reload-and-seed st1 fork-addr "0.2.0" gen-aln "" "peer-echo.b32.i2p" 1765000200)))
+         (reply (mcp/mcpstepres-reply hr-res))
+         (st2 (mcp/mcpstepres-state hr-res))
+         (br2 (mcp/mcpstate-browser st2))
+         (active-aml (app/beakerbrowser-active-aml br2))
+         (png-bytes (len (app/beakerbrowser-last-png br2)))
+         (disk-seeded (unw (store/drive-store-load-disk "build/local_llm_seed" fork-addr)))
+         (disk-gen (ds/drivemanifest-gen (ds/drivebundle-manifest disk-seeded)))
+         (disk-wasm-len (len (ds/drivebundle-app-wasm disk-seeded)))
+         (e2e-ok (and (s/contains reply "\"ok\":true")
+                      (s/contains active-aml "CAP-I2P-MSG")
+                      (s/contains active-aml "peer-echo.b32.i2p")
+                      (fx> png-bytes 200)
+                      (fx= disk-gen 2)
+                      (fx> disk-wasm-len 1000))))
+    (cond
+      ((not meta-ok) (fail "GGUF v3 Q8_0 base metadata mismatch"))
+      ((not bad-src-rejected) (fail "clearnet LoRA provenance was not rejected"))
+      ((not gemv-ok) (fail "Q8_0 GEMV routing or LoRA score boost failed"))
+      ((not discrim-ok) (fail "Q8_0 GEMV prompt discrimination failed"))
+      ((not e2e-ok) (fail (cat "offline Fork-by-Prompt E2E failed: " reply)))
+      (t (progn
+           (print (cat "[PASS] test_local_llm (AB-T6): GGUF v3 Q8_0 ("
+                       (str (len base-gguf)) " B) + LoRA (" (str (len lora-gguf))
+                       " B from " (sub lora-b32 0 12) "...b32.i2p) | score "
+                       (s/fmt-f64-2 base-chat-score) " -> " (s/fmt-f64-2 lora-chat-score)
+                       " | offline Fork-by-Prompt -> wasm32 (" (str disk-wasm-len) " B) -> PNG ("
+                       (str png-bytes) " B) + AOSOPFS1 gen=" (str disk-gen) " OK\n"))
+           0)))))

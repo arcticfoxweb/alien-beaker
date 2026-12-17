@@ -43,6 +43,9 @@ test: verify lib-overlay
 	$(ALIEN_BIN) --acr --strict-types --lib-dir build/lib -O1 --file tests/test_i2p_sam.aln --bin build/test_i2p_sam
 	./build/test_i2p_sam --call xa-cli-main
 	$(ALIEN_RUN) --lib-dir build/lib tests/test_mcp_server.aln
+	$(ALIEN_BIN) --strict-types --caps none --lib-dir build/lib --file src/local_llm.aln --out-obj build/local_llm_check.o
+	$(ALIEN_RUN) --lib-dir build/lib tests/test_local_llm.aln
+	python3 scripts/colab_train_alien_lora.py --dry-run
 	$(MAKE) mcp-bin
 	printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | ./build/alien-beaker-mcp --call xa-cli-main | grep -q "hot_reload_and_seed" && echo "[PASS] build/alien-beaker-mcp stdio smoke OK"
 

@@ -12,5 +12,6 @@ A Beaker-Browser-style decentralized P2P WASM app-net built natively in **Alien*
 ## Quickstart
 ```bash
 make bootstrap   # shallow-clone pinned alienlang/alien and build native compiler
-make verify      # compile hello_drive to wasm32 and run AlienBrowser/wasm_plugin gates
+make test        # run all AB-T1..AB-T6 gates (wasm32, drive store, SAMv3, sandbox, MCP, Q8_0 LoRA E2E, Colab dry-run)
+make mcp-bin     # build standalone zero-libc MCP stdio server (build/alien-beaker-mcp)
 ```

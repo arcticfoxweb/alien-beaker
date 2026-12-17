@@ -1,0 +1,99 @@
+;;; tests/test_host_caps.aln -- AB-T4 Gate: Zero-Ambient-Authority 3-Capability WASM Host Bridge & Tab Hot-Reload
+;;; Run: ./vendor/alien/build/alien-run --strict-types --lib-dir ./build/lib tests/test_host_caps.aln
+
+(import result :as res)
+(import browser.limits :as lim)
+(import browser.net_cache :as nc)
+(import drive_schema :as ds)
+(import drive_store :as store)
+(import host_caps :as hc)
+(import browser_app :as app)
+
+(def- (unw a) ((r (res/Result a str))) -> a
+  (match r ((res/Ok v) v) ((res/Err e) (error e))))
+
+(def- (is-err? a) ((r (res/Result a str))) -> bool
+  (match r ((res/Err _) t) ((res/Ok _) nil)))
+
+(def- fail ((msg str)) -> i64 !io
+  (progn (print (cat "[FAIL] test_host_caps: " msg "\n")) 1))
+
+;; Pack raw bytes into binary string to construct a malicious Wasm module requesting an ambient host import.
+(def- pack-bytes ((xs (list i64)) (sb !strbuf)) -> str
+  (if (null xs)
+    (strbuf-to-str sb)
+    (pack-bytes (cdr xs) (strbuf-push-byte! sb (car xs)))))
+
+;; Malicious Wasm module importing `env.sock` () -> () -- MUST be rejected before instantiation!
+(def- malicious-import-wasm () -> str
+  (pack-bytes (list 0 97 115 109 1 0 0 0
+                    1 4 1 96 0 0
+                    2 12 1 3 101 110 118 4 115 111 99 107 0 0)
+              (strbuf-new 64)))
+
+(def xa-cli-main () -> i64 (!io !fs-ro)
+  (let* ((aln0 (read-file "apps/hello_drive/app.aln"))
+         (wasm0 (read-file "build/hello_drive.wasm"))
+         (aml0 (read-file "apps/hello_drive/ui.aml"))
+         (lims (lim/browser-default-limits))
+         ;; Gate 1: Malicious Wasm requesting ambient host import (`env.sock`) rejected fail-closed!
+         (import-rejected (is-err? (hc/host-wasm-verify-zero-imports (malicious-import-wasm) lims)))
+         ;; Gate 2: Real compiled hello_drive.wasm passes zero-import static verification
+         (clean-ok (match (hc/host-wasm-verify-zero-imports wasm0 lims) ((res/Ok _) t) ((res/Err _) nil)))
+         ;; Gate 3: Boot BeakerBrowser, create full-3-cap writable drive, load & execute WASM -> live AML -> PNG!
+         (br0 (app/browser-new 640 360 101))
+         (st0 (app/beakerbrowser-store br0))
+         (c1 (unw (store/drive-store-create st0 "beaker-tab-key-alpha" "hello_drive" "0.1.0"
+                                            (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0)))
+         (b1 (store/storewriteres-bundle c1))
+         (addr1 (ds/drivemanifest-drive-addr (ds/drivebundle-manifest b1)))
+         (peer-b32 (ds/b32-i2p-from-pubkey "remote-friend-i2p-dest"))
+         (br1 (unw (app/browser-put-drive br0 b1 "beaker-tab-key-alpha")))
+         (br2 (unw (app/browser-load-drive br1 addr1 "v1-boot" 1000)))
+         (png1 (app/beakerbrowser-last-png br2))
+         (png1-ok (and (fx> (len png1) 200) (fx= (byte png1 0) 137) (fx= (byte png1 1) 80)
+                       (>= (string-find (app/beakerbrowser-active-aml br2) "Input: v1-boot" 0) 0)))
+         ;; Gate 4: Test all 3 allowed capabilities + fail-closed denials (clearnet, traversal, unknown syscall!)
+         (clearnet-denied (is-err? (app/browser-apply-effect br2 (hc/EffI2pMsg "https://evil.com" "leak") 1001)))
+         (ip-denied (is-err? (app/browser-apply-effect br2 (hc/EffI2pMsg "1.1.1.1" "leak") 1002)))
+         (unknown-denied (is-err? (app/browser-apply-effect br2 (hc/EffUnknown "raw_socket") 1003)))
+         (trav-denied (is-err? (app/browser-apply-effect br2 (hc/EffDriveKvSet "../etc/passwd" "x") 1004)))
+         ;; Allowed Cap 1: drive_kv_rw scoped to own drive
+         (br3 (unw (app/browser-apply-effect br2 (hc/EffDriveKvSet "theme" "cyber-dark") 1005)))
+         (kv-own-ok (equal (app/browser-kv-get br3 addr1 "theme") "cyber-dark"))
+         (kv-other-hidden (null (app/browser-kv-get br3 peer-b32 "theme")))
+         ;; Allowed Cap 2: i2p_msg strictly to canonical `.b32.i2p` destination
+         (br4 (unw (app/browser-apply-effect br3 (hc/EffI2pMsg peer-b32 "ping-over-i2p") 1006)))
+         (i2p-ok (fx= (len (app/beakerbrowser-i2p-outbox br4)) 1))
+         ;; Allowed Cap 3: ui_patch_aml repaints live tab PNG
+         (patch-aml "(aml 1 (head (title \"Patched Tab\") (caps none)) (view (page (h1 \"Live Patched UI\") (p \"Capability gated\"))))")
+         (br5 (unw (app/browser-apply-effect br4 (hc/EffUiPatchAml patch-aml) 1007)))
+         (patch-ok (and (equal (app/beakerbrowser-active-aml br5) patch-aml)
+                        (fx> (len (app/beakerbrowser-last-png br5)) 200)))
+         ;; Gate 5: Unprivileged drive (CAP_WASM only, no CAP_I2P_MSG) MUST be denied i2p_msg!
+         (c-ro (unw (store/drive-store-create (app/beakerbrowser-store br5) "unpriv-drive-key" "locked_app" "0.1.0"
+                                              (nc/CAP-WASM) aln0 wasm0 aml0)))
+         (b-ro (store/storewriteres-bundle c-ro))
+         (addr-ro (ds/drivemanifest-drive-addr (ds/drivebundle-manifest b-ro)))
+         (br6 (unw (app/browser-put-drive br5 b-ro "unpriv-drive-key")))
+         (br7 (unw (app/browser-load-drive br6 addr-ro "locked" 1008)))
+         (unpriv-i2p-denied (is-err? (app/browser-apply-effect br7 (hc/EffI2pMsg peer-b32 "blocked") 1009)))
+         ;; Gate 6: Live Hot-Reload of writable drive `addr1` with new event input & updated gen!
+         (br8 (unw (app/browser-hot-reload br7 addr1 "0.1.1" aln0 wasm0 aml0 "v2-hot-reloaded" 1010)))
+         (hot-ok (and (>= (string-find (app/beakerbrowser-active-aml br8) "Input: v2-hot-reloaded" 0) 0)
+                      (fx> (len (app/beakerbrowser-last-png br8)) 200))))
+    (cond
+      ((not import-rejected) (fail "malicious host-importing Wasm was not rejected"))
+      ((not clean-ok) (fail "clean hello_drive.wasm failed zero-import check"))
+      ((not png1-ok) (fail "BeakerBrowser failed initial WASM->AML->PNG load"))
+      ((not (and clearnet-denied ip-denied unknown-denied trav-denied))
+       (fail "clearnet/IP/unknown-syscall/traversal denial gate failed"))
+      ((not (and kv-own-ok kv-other-hidden i2p-ok patch-ok unpriv-i2p-denied))
+       (fail "3-capability enforcement gate failed"))
+      ((not hot-ok) (fail "live tab hot-reload failed"))
+      (t
+       (print (cat "[PASS] AB-T4 HostCaps+BrowserShell: ambient_import=BLOCKED | clearnet_i2p=BLOCKED | "
+                   "unknown_cap=BLOCKED | 3caps(ui_patch+kv_scoped+i2p_b32)=OK | "
+                   "hot_reload->AML->PNG=" (str (len (app/beakerbrowser-last-png br8))) " B (fuel="
+                   (str (app/beakerbrowser-last-fuel br8)) ")\n"))
+       0))))

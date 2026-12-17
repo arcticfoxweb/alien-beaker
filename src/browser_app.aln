@@ -1,0 +1,166 @@
+;;; src/browser_app.aln -- Alien-Beaker Tabbed P2P WASM Browser Shell
+;;; Combines:
+;;;   - `browser.browser_shell` (AlienBrowser multi-tab AML engine, per-origin KV storage, PNG compositor)
+;;;   - `drive_store` (content-addressed Beaker App Drives with SHA-256 verification + A/B AlienFS persistence)
+;;;   - `host_caps` (zero-ambient-authority WASM runner + 3 narrow host capabilities: ui_patch_aml, drive_kv_rw, i2p_msg)
+
+(module browser_app
+  (export BeakerBrowser make-beakerbrowser beakerbrowser-p
+          beakerbrowser-shell beakerbrowser-store beakerbrowser-active-addr
+          beakerbrowser-active-aml beakerbrowser-last-png beakerbrowser-last-fuel
+          beakerbrowser-drive-kv beakerbrowser-i2p-outbox
+          browser-new browser-put-drive browser-load-drive
+          browser-apply-effect browser-hot-reload browser-kv-get)
+
+  (import result :as res)
+  (import browser.limits :as lim)
+  (import browser.sec_validate :as sv)
+  (import browser.browser_shell :as sh)
+  (import drive_schema :as ds)
+  (import drive_store :as store)
+  (import host_caps :as hc)
+
+  (struct BeakerBrowser
+    (shell sh/BrowserShell)
+    (store store/DriveStore)
+    (active-addr str)
+    (active-aml str)
+    (last-png str)
+    (last-fuel i64)
+    (drive-kv (map str str))
+    (i2p-outbox (list hc/I2pOutboxMsg)))
+
+  ;; Boot a clean Alien-Beaker browser instance with empty DriveStore and AlienBrowser shell.
+  (def browser-new ((width i64) (height i64) (boot-id i64)) -> BeakerBrowser
+    (make-beakerbrowser
+      (sh/shell-new width height t (sv/audit-default-policy))
+      (store/drive-store-new boot-id)
+      ""
+      ""
+      ""
+      0
+      (map)
+      nil))
+
+  ;; Insert or update a verified Beaker App Drive in the browser's store.
+  (def browser-put-drive ((br BeakerBrowser) (b ds/DriveBundle) (writable-seed str))
+      -> (res/Result BeakerBrowser str)
+    (match (store/drive-store-put-bundle (beakerbrowser-store br) b writable-seed)
+      ((res/Err e) (res/Err e))
+      ((res/Ok wr)
+       (res/Ok (make-beakerbrowser
+                 (beakerbrowser-shell br)
+                 (store/storewriteres-store wr)
+                 (beakerbrowser-active-addr br)
+                 (beakerbrowser-active-aml br)
+                 (beakerbrowser-last-png br)
+                 (beakerbrowser-last-fuel br)
+                 (beakerbrowser-drive-kv br)
+                 (beakerbrowser-i2p-outbox br))))))
+
+  ;; Navigate active tab to a `.b32.i2p` Beaker App Drive:
+  ;;   1. Verifies SHA-256 integrity on read from DriveStore.
+  ;;   2. Runs `app.wasm` inside the zero-ambient-authority WASM sandbox (`render_aml`) if present.
+  ;;   3. Renders resulting AML inside AlienBrowser's `BrowserShell` under an origin isolated to `addr` -> PNG!
+  (def browser-load-drive ((br BeakerBrowser) (addr str) (event-input str) (ts i64))
+      -> (res/Result BeakerBrowser str)
+    (match (store/drive-store-get (beakerbrowser-store br) addr)
+      ((res/Err e) (res/Err e))
+      ((res/Ok b)
+       (let* ((m (ds/drivebundle-manifest b))
+              (caps (ds/drivemanifest-caps-mask m))
+              (wasm-bytes (ds/drivebundle-app-wasm b))
+              (lims (lim/browser-default-limits))
+              (exec-res
+                (if (fx> (len wasm-bytes) 0)
+                  (hc/host-wasm-exec-bytes caps wasm-bytes "render_aml" event-input 8192 lims)
+                  (res/Ok (hc/make-wasmexecout (ds/drivebundle-ui-aml b) 0 0)))))
+         (match exec-res
+           ((res/Err e) (res/Err e))
+           ((res/Ok wout)
+            (let* ((aml (hc/wasmexecout-out-bytes wout))
+                   (fuel (hc/wasmexecout-fuel-used wout))
+                   (nav-url (cat "https://" addr "/")))
+              (match (sh/shell-step (beakerbrowser-shell br)
+                       (sh/EvNavigateAml nav-url aml "default-src 'self'; frame-ancestors 'none'" ts))
+                ((res/Err e) (res/Err (cat "ERR_BROWSER_NAV: " e)))
+                ((res/Ok sh1)
+                 (match (sh/shell-render-png sh1)
+                   ((res/Err e) (res/Err (cat "ERR_BROWSER_PAINT: " e)))
+                   ((res/Ok png)
+                    (res/Ok (make-beakerbrowser
+                              sh1
+                              (beakerbrowser-store br)
+                              addr
+                              aml
+                              png
+                              fuel
+                              (beakerbrowser-drive-kv br)
+                              (beakerbrowser-i2p-outbox br))))))))))))))
+
+  ;; Apply one capability-gated host effect on the currently active drive tab.
+  (def browser-apply-effect ((br BeakerBrowser) (eff hc/HostEffect) (ts i64))
+      -> (res/Result BeakerBrowser str)
+    (let ((addr (beakerbrowser-active-addr br)))
+      (if (fx= (len addr) 0)
+        (res/Err "ERR_BROWSER_NO_ACTIVE_DRIVE: load a drive before dispatching effects")
+        (match (store/drive-store-get (beakerbrowser-store br) addr)
+          ((res/Err e) (res/Err e))
+          ((res/Ok b)
+           (let* ((caps (ds/drivemanifest-caps-mask (ds/drivebundle-manifest b)))
+                  (cur (hc/make-hostcapresult
+                         (beakerbrowser-active-aml br)
+                         (beakerbrowser-drive-kv br)
+                         (beakerbrowser-i2p-outbox br))))
+             (match (hc/host-dispatch-effect caps addr cur eff)
+               ((res/Err e) (res/Err e))
+               ((res/Ok nxt)
+                (let ((new-aml (hc/hostcapresult-aml nxt)))
+                  (if (equal new-aml (beakerbrowser-active-aml br))
+                    (res/Ok (make-beakerbrowser
+                              (beakerbrowser-shell br)
+                              (beakerbrowser-store br)
+                              addr
+                              new-aml
+                              (beakerbrowser-last-png br)
+                              (beakerbrowser-last-fuel br)
+                              (hc/hostcapresult-kv-updates nxt)
+                              (hc/hostcapresult-i2p-outbox nxt)))
+                    (match (sh/shell-step (beakerbrowser-shell br)
+                             (sh/EvNavigateAml (cat "https://" addr "/") new-aml "" ts))
+                      ((res/Err e) (res/Err (cat "ERR_BROWSER_PATCH: " e)))
+                      ((res/Ok sh1)
+                       (match (sh/shell-render-png sh1)
+                         ((res/Err e) (res/Err (cat "ERR_BROWSER_PAINT: " e)))
+                         ((res/Ok png)
+                          (res/Ok (make-beakerbrowser
+                                    sh1
+                                    (beakerbrowser-store br)
+                                    addr
+                                    new-aml
+                                    png
+                                    (beakerbrowser-last-fuel br)
+                                    (hc/hostcapresult-kv-updates nxt)
+                                    (hc/hostcapresult-i2p-outbox nxt)))))))))))))))))
+
+  ;; Read KV value strictly scoped to `addr` (other drives cannot read it).
+  (def browser-kv-get ((br BeakerBrowser) (addr str) (key str)) -> (? str)
+    (get (beakerbrowser-drive-kv br) (cat addr ":" key)))
+
+  ;; Live Hot-Reload: updates writable drive in DriveStore (gen -> gen + 1), re-executes new WASM, repaints PNG!
+  (def browser-hot-reload ((br BeakerBrowser) (addr str) (new-ver str)
+                           (new-aln str) (new-wasm str) (new-aml str)
+                           (event-input str) (ts i64)) -> (res/Result BeakerBrowser str)
+    (match (store/drive-store-update (beakerbrowser-store br) addr new-ver new-aln new-wasm new-aml)
+      ((res/Err e) (res/Err e))
+      ((res/Ok wr)
+       (let ((br1 (make-beakerbrowser
+                    (beakerbrowser-shell br)
+                    (store/storewriteres-store wr)
+                    (beakerbrowser-active-addr br)
+                    (beakerbrowser-active-aml br)
+                    (beakerbrowser-last-png br)
+                    (beakerbrowser-last-fuel br)
+                    (beakerbrowser-drive-kv br)
+                    (beakerbrowser-i2p-outbox br))))
+         (browser-load-drive br1 addr event-input ts))))))

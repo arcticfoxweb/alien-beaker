@@ -1,0 +1,205 @@
+;;; src/host_caps.aln -- Alien-Beaker Zero-Ambient-Authority 3-Capability WASM Host Bridge
+;;; 100% pure (--caps none --strict-types), zero !io/!fs/!net.
+;;; Security model:
+;;;   1. Every guest `.wasm` MUST declare ZERO WebAssembly host imports (`wasm-import-names == nil`).
+;;;      No raw OS sockets, no clearnet DNS, no WASI filesystem escape can even be linked.
+;;;   2. Execution is strictly bounded by `CAP_WASM`, memory pages (<= 64), call depth (<= 64), and fuel.
+;;;   3. Guest `.wasm` interacts with the browser ONLY via pure data outputs mapped to 3 explicit gated capabilities:
+;;;        - `CAP-UI-PATCH`  (bit 12 / 4096):  `ui_patch_aml` — replace/patch tab AML UI
+;;;        - `CAP-DRIVE-KV`  (bit 13 / 8192):  `drive_kv_rw`  — read/write KV scoped strictly to own `.b32.i2p` drive
+;;;        - `CAP-I2P-MSG`   (bit 14 / 16384): `i2p_msg`      — send message strictly to a canonical `.b32.i2p` peer
+
+(module host_caps
+  (export CAP-UI-PATCH CAP-DRIVE-KV CAP-I2P-MSG CAP-BEAKER-DEFAULT
+          WasmExecOut make-wasmexecout wasmexecout-out-bytes wasmexecout-fuel-used wasmexecout-mem-bytes
+          HostEffect EffUiPatchAml EffDriveKvSet EffI2pMsg EffUnknown
+          HostCapResult make-hostcapresult hostcapresult-aml hostcapresult-kv-updates hostcapresult-i2p-outbox
+          I2pOutboxMsg make-i2poutboxmsg i2poutboxmsg-to-b32 i2poutboxmsg-payload
+          cap-has? valid-b32-i2p-addr? host-wasm-verify-zero-imports
+          host-wasm-exec-bytes host-dispatch-effect)
+
+  (import result :as res)
+  (import wasm :as w)
+  (import browser.limits :as lim)
+  (import browser.net_cache :as nc)
+
+  ;; Narrow capability bits layered cleanly above AlienBrowser's CAP-WASM (2048).
+  (def CAP-UI-PATCH () -> i64 4096)
+  (def CAP-DRIVE-KV () -> i64 8192)
+  (def CAP-I2P-MSG () -> i64 16384)
+  (def CAP-BEAKER-DEFAULT () -> i64 (fxor (nc/CAP-WASM) (fxor (CAP-UI-PATCH) (fxor (CAP-DRIVE-KV) (CAP-I2P-MSG)))))
+
+  (struct WasmExecOut
+    (out-bytes str)
+    (fuel-used i64)
+    (mem-bytes i64))
+
+  (struct I2pOutboxMsg
+    (to-b32 str)
+    (payload str))
+
+  ;; Closed set of 3 allowed guest host effects (+ explicit unknown trap variant).
+  (data HostEffect
+    (EffUiPatchAml (aml str))
+    (EffDriveKvSet (key str) (val str))
+    (EffI2pMsg (to-b32 str) (payload str))
+    (EffUnknown (name str)))
+
+  (struct HostCapResult
+    (aml str)
+    (kv-updates (map str str))
+    (i2p-outbox (list I2pOutboxMsg)))
+
+  (def cap-has? ((mask i64) (bit i64)) -> bool
+    (not (fx= (fxand mask bit) 0)))
+
+  ;; Validate lowercase RFC 4648 base32 character (`a-z`, `2-7`).
+  (def- b32-char-ok? ((b i64)) -> bool
+    (or (and (fx>= b 97) (fx<= b 122))
+        (and (fx>= b 50) (fx<= b 55))))
+
+  (def- b32-prefix-ok? ((s str) (i i64)) -> bool
+    (cond
+      ((fx>= i 52) t)
+      ((not (b32-char-ok? (byte s i))) nil)
+      (t (b32-prefix-ok? s (fx+ i 1)))))
+
+  ;; Fail-closed check: strictly a 60-char canonical `<52 lowercase base32>.b32.i2p` destination.
+  ;; Rejects every clearnet IP, domain, URL scheme, path, or control character!
+  (def valid-b32-i2p-addr? ((addr str)) -> bool
+    (and (fx= (len addr) 60)
+         (equal (sub addr 52 60) ".b32.i2p")
+         (b32-prefix-ok? addr 0)))
+
+  ;; Build bounded WasmConfig supporting Alien `--wasm-embedded` opcodes (bulk memory) under strict resource caps.
+  (def- host-wasm-config ((lims lim/BrowserLimits)) -> w/WasmConfig
+    (let ((l (lim/browser-clamp-limits lims)))
+      (w/wasmconfig-with-max-table
+        (w/wasmconfig-with-fuel
+          (w/wasmconfig-with-max-slots
+            (w/wasmconfig-with-max-depth
+              (w/wasmconfig-with-max-pages (w/wasm-default-config) 64)
+              64)
+            8192)
+          (lim/browserlimits-max-vm-fuel l))
+        4096)))
+
+  ;; Static security gate: decode + enforce ZERO ambient host imports + validate Wasm bytecode.
+  (def host-wasm-verify-zero-imports ((wasm-bytes str) (lims lim/BrowserLimits)) -> (res/Result w/WasmModule str)
+    (let ((cfg (host-wasm-config lims)))
+      (cond
+        ((or (fx< (len wasm-bytes) 8) (fx> (len wasm-bytes) 1048576))
+         (res/Err "ERR_WASM_SIZE: guest wasm module size out of bounds"))
+        (t
+         (match (w/wasm-decode-with cfg wasm-bytes)
+           ((res/Err e) (res/Err (cat "ERR_WASM_DECODE: " e)))
+           ((res/Ok m0)
+            (if (not (null (w/wasm-import-names m0)))
+              (res/Err "ERR_WASM_AMBIENT_IMPORT: guest .wasm requested forbidden host imports")
+              (match (w/wasm-validate m0)
+                ((res/Err e) (res/Err (cat "ERR_WASM_VERIFY: " e)))
+                ((res/Ok mc) (res/Ok mc))))))))))
+
+  ;; Helper: call guest `alien_wasm_alloc(size)` returning `(inst . ptr)` or error.
+  (def- guest-alloc ((inst w/WasmInstance) (size i64) (fuel i64)) -> (res/Result (pair w/WasmInstance i64) str)
+    (let ((sz (if (fx<= size 0) 1 size)))
+      (match (w/wasm-invoke-fuel inst "alien_wasm_alloc" (list (w/wasm-i32 sz)) fuel)
+        ((res/Err e) (res/Err (cat "ERR_WASM_ALLOC: " e)))
+        ((res/Ok out)
+         (let* ((vs (w/wasmoutcome-vals out))
+                (v0 (if (null vs) nil (w/wasm-val-i64 (car vs)))))
+           (if (or (null v0) (fx<= v0 0))
+             (res/Err "ERR_WASM_ALLOC: alien_wasm_alloc returned null/zero pointer")
+             (res/Ok (cons (w/wasmoutcome-inst out) v0))))))))
+
+  ;; Execute an exported `fn-name(in_ptr, in_len, out_ptr, out_cap) -> out_len` inside a zero-import Wasm sandbox.
+  ;; Allocates guest buffers cleanly via the module's exported `alien_wasm_alloc` (zero heap/nursery overlap!).
+  (def host-wasm-exec-bytes ((cap-mask i64) (wasm-bytes str) (fn-name str) (in-bytes str) (out-cap i64)
+                             (lims lim/BrowserLimits)) -> (res/Result WasmExecOut str)
+    (cond
+      ((not (cap-has? cap-mask (nc/CAP-WASM)))
+       (res/Err "ERR_CAP_WASM: tab lacks CAP_WASM capability"))
+      ((or (fx> (len in-bytes) 32768) (fx<= out-cap 0) (fx> out-cap 65536))
+       (res/Err "ERR_WASM_BOUNDS: input or output buffer exceeds sandbox cap"))
+      (t
+       (match (host-wasm-verify-zero-imports wasm-bytes lims)
+         ((res/Err e) (res/Err e))
+         ((res/Ok mc)
+          (let* ((cfg (host-wasm-config lims))
+                 (fuel0 (w/wasmconfig-fuel cfg)))
+            (match (w/wasm-instantiate mc (map))
+              ((res/Err e) (res/Err (cat "ERR_WASM_INIT: " e)))
+              ((res/Ok inst0)
+               (match (guest-alloc inst0 (len in-bytes) fuel0)
+                 ((res/Err e) (res/Err e))
+                 ((res/Ok p-in)
+                  (let ((inst-a (car p-in))
+                        (in-off (cdr p-in)))
+                    (match (guest-alloc inst-a out-cap fuel0)
+                      ((res/Err e) (res/Err e))
+                      ((res/Ok p-out)
+                       (let ((inst-b (car p-out))
+                             (out-off (cdr p-out)))
+                         (match (w/wasm-memory-write inst-b in-off in-bytes)
+                           ((res/Err e) (res/Err (cat "ERR_WASM_MEM: " e)))
+                           ((res/Ok inst1)
+                            (let ((args (list (w/wasm-i32 in-off) (w/wasm-i32 (len in-bytes))
+                                              (w/wasm-i32 out-off) (w/wasm-i32 out-cap))))
+                              (match (w/wasm-invoke-fuel inst1 fn-name args fuel0)
+                                ((res/Err e) (res/Err (cat "ERR_WASM_EXEC: " e)))
+                                ((res/Ok out)
+                                 (let* ((vs (w/wasmoutcome-vals out))
+                                        (v0 (if (null vs) nil (w/wasm-val-i64 (car vs))))
+                                        (inst2 (w/wasmoutcome-inst out))
+                                        (mem2 (w/wasm-memory-size inst2))
+                                        (used (fx- fuel0 (w/wasmoutcome-fuel out))))
+                                   (cond
+                                     ((null v0) (res/Err "ERR_WASM_RET: missing i32 out_len return"))
+                                     ((or (fx< v0 0) (fx> v0 out-cap) (fx> (fx+ out-off v0) mem2))
+                                      (res/Err "ERR_WASM_BOUNDS: returned out_len invalid"))
+                                     (t
+                                      (match (w/wasm-memory-read inst2 out-off v0)
+                                        ((res/Err e) (res/Err (cat "ERR_WASM_MEM: " e)))
+                                        ((res/Ok s) (res/Ok (make-wasmexecout s used mem2))))))))))))))))))))))))))
+
+  ;; Gate and dispatch one of the ONLY 3 allowed host effects against `cap-mask` and own drive origin.
+  (def host-dispatch-effect ((cap-mask i64) (own-drive-addr str) (cur HostCapResult) (eff HostEffect))
+      -> (res/Result HostCapResult str)
+    (match eff
+      ((EffUiPatchAml aml)
+       (cond
+         ((not (cap-has? cap-mask (CAP-UI-PATCH)))
+          (res/Err "ERR_CAP_UI_PATCH: tab lacks CAP_UI_PATCH capability"))
+         ((or (fx= (len aml) 0) (fx> (len aml) 131072))
+          (res/Err "ERR_UI_PATCH: invalid AML patch size"))
+         (t (res/Ok (make-hostcapresult aml (hostcapresult-kv-updates cur) (hostcapresult-i2p-outbox cur))))))
+      ((EffDriveKvSet k v)
+       (cond
+         ((not (cap-has? cap-mask (CAP-DRIVE-KV)))
+          (res/Err "ERR_CAP_DRIVE_KV: tab lacks CAP_DRIVE_KV capability"))
+         ((or (fx= (len k) 0) (fx> (len k) 128) (fx> (len v) 16384))
+          (res/Err "ERR_DRIVE_KV: key or value exceeds bounds"))
+         ((>= (string-find k ".." 0) 0)
+          (res/Err "ERR_DRIVE_KV: path traversal forbidden in KV key"))
+         (t
+          ;; Scope key strictly to `own-drive-addr` so cross-drive KV access is impossible!
+          (let ((scoped-k (cat own-drive-addr ":" k)))
+            (res/Ok (make-hostcapresult
+                      (hostcapresult-aml cur)
+                      (put (hostcapresult-kv-updates cur) scoped-k v)
+                      (hostcapresult-i2p-outbox cur)))))))
+      ((EffI2pMsg to-b32 payload)
+       (cond
+         ((not (cap-has? cap-mask (CAP-I2P-MSG)))
+          (res/Err "ERR_CAP_I2P_MSG: tab lacks CAP_I2P_MSG capability"))
+         ((not (valid-b32-i2p-addr? to-b32))
+          (res/Err (cat "ERR_CAP_CLEARNET_DENIED: i2p_msg destination must be canonical .b32.i2p, got " to-b32)))
+         ((fx> (len payload) 32768)
+          (res/Err "ERR_I2P_MSG: payload exceeds 32 KiB message cap"))
+         (t
+          (res/Ok (make-hostcapresult
+                    (hostcapresult-aml cur)
+                    (hostcapresult-kv-updates cur)
+                    (cons (make-i2poutboxmsg to-b32 payload) (hostcapresult-i2p-outbox cur)))))))
+      ((EffUnknown name)
+       (res/Err (cat "ERR_CAP_FORBIDDEN: unknown or prohibited host capability " name))))))

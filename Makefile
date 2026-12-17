@@ -36,6 +36,7 @@ verify:
 
 test: verify lib-overlay
 	$(ALIEN_RUN) --strict-types --lib-dir build/lib tests/test_drive_store.aln
+	$(ALIEN_RUN) --strict-types --lib-dir build/lib tests/test_host_caps.aln
 	$(ALIEN_BIN) --acr --strict-types --lib-dir build/lib -O1 --file tests/test_i2p_sam.aln --bin build/test_i2p_sam
 	./build/test_i2p_sam --call xa-cli-main
 

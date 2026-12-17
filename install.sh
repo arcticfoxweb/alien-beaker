@@ -1,10 +1,10 @@
 #!/usr/bin/env sh
-# Alien-Beaker Installer for Linux (x86_64)
-# Usage: curl -fsSL https://raw.githubusercontent.com/arcticfoxweb/alien-beaker/main/install.sh | sh
-# Optional env: ALIEN_BEAKER_VERSION=v0.2.0  ALIEN_BEAKER_INSTALL_DIR=$HOME/.local/share/alien-beaker
+# Alien Browser Installer for Linux (x86_64)
+# Usage: curl -fsSL https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/install.sh | sh
+# Optional env: ALIEN_BROWSER_VERSION=v0.2.0  ALIEN_BROWSER_INSTALL_DIR=$HOME/.local/share/alien-browser
 set -eu
 
-REPO="arcticfoxweb/alien-beaker"
+REPO="arcticfoxweb/alien-browser"
 SIGNER_ID="release@alien-beaker"
 SIGN_NAMESPACE="alien-beaker-release"
 PINNED_PUBKEY="release@alien-beaker ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICluZO6gQVosjhHyltSH49l+uy5MDYyuOh/XtuNC1R1B"
@@ -21,27 +21,27 @@ case "$OS" in
 esac
 
 case "$ARCH" in
-  x86_64|amd64) ASSET="alien-beaker-linux-x64.tar.gz" ;;
+  x86_64|amd64) ASSET="alien-browser-linux-x64.tar.gz" ;;
   *)
     echo "[ERR] Unsupported architecture: $ARCH (currently shipping linux-x64)." >&2
     exit 1
     ;;
 esac
 
-VERSION="${ALIEN_BEAKER_VERSION:-latest}"
+VERSION="${ALIEN_BROWSER_VERSION:-latest}"
 if [ "$VERSION" = "latest" ]; then
   BASE_URL="https://github.com/${REPO}/releases/latest/download"
 else
   BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 fi
 
-INSTALL_DIR="${ALIEN_BEAKER_INSTALL_DIR:-$HOME/.local/share/alien-beaker}"
-BIN_DIR="${ALIEN_BEAKER_BIN_DIR:-$HOME/.local/bin}"
+INSTALL_DIR="${ALIEN_BROWSER_INSTALL_DIR:-$HOME/.local/share/alien-browser}"
+BIN_DIR="${ALIEN_BROWSER_BIN_DIR:-$HOME/.local/bin}"
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
-echo "[alien-beaker] Downloading ${ASSET} (${VERSION})..."
+echo "[alien-browser] Downloading ${ASSET} (${VERSION})..."
 curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
 curl -fsSL "${BASE_URL}/SHA256SUMS.txt.sig" -o "${TMP_DIR}/SHA256SUMS.txt.sig"
@@ -49,7 +49,7 @@ curl -fsSL "${BASE_URL}/SHA256SUMS.txt.sig" -o "${TMP_DIR}/SHA256SUMS.txt.sig"
 # 1. Verify Ed25519 detached signature over SHA256SUMS.txt against pinned release key
 if command -v ssh-keygen >/dev/null 2>&1; then
   printf '%s\n' "$PINNED_PUBKEY" > "${TMP_DIR}/allowed_signers"
-  echo "[alien-beaker] Verifying Ed25519 release signature..."
+  echo "[alien-browser] Verifying Ed25519 release signature..."
   if ! ssh-keygen -Y verify \
         -f "${TMP_DIR}/allowed_signers" \
         -I "$SIGNER_ID" \
@@ -95,30 +95,30 @@ tar -xzf "${TMP_DIR}/${ASSET}" -C "${INSTALL_DIR}.new"
 rm -rf "$INSTALL_DIR"
 mv "${INSTALL_DIR}.new" "$INSTALL_DIR"
 
-chmod +x "${INSTALL_DIR}/AlienBeaker.Desktop" \
-         "${INSTALL_DIR}/alien-beaker-desktopd" \
-         "${INSTALL_DIR}/alien-beaker-mcp" \
+chmod +x "${INSTALL_DIR}/AlienBrowser" \
+         "${INSTALL_DIR}/alien-browser-desktopd" \
+         "${INSTALL_DIR}/alien-browser-mcp" \
          "${INSTALL_DIR}/bin/alien" \
          "${INSTALL_DIR}/bin/alien-compiler" 2>/dev/null || true
 
-cat > "${BIN_DIR}/alien-beaker" <<EOF
+cat > "${BIN_DIR}/alien-browser" <<EOF
 #!/usr/bin/env sh
-export ALIEN_BEAKER_ROOT="${INSTALL_DIR}"
-exec "${INSTALL_DIR}/AlienBeaker.Desktop" "\$@"
+export ALIEN_BROWSER_ROOT="${INSTALL_DIR}"
+exec "${INSTALL_DIR}/AlienBrowser" "\$@"
 EOF
-chmod +x "${BIN_DIR}/alien-beaker"
+chmod +x "${BIN_DIR}/alien-browser"
 
-cat > "${BIN_DIR}/alien-beaker-mcp" <<EOF
+cat > "${BIN_DIR}/alien-browser-mcp" <<EOF
 #!/usr/bin/env sh
 cd "${INSTALL_DIR}" || exit 1
-exec "${INSTALL_DIR}/alien-beaker-mcp" --call xa-cli-main "\$@"
+exec "${INSTALL_DIR}/alien-browser-mcp" --call xa-cli-main "\$@"
 EOF
-chmod +x "${BIN_DIR}/alien-beaker-mcp"
+chmod +x "${BIN_DIR}/alien-browser-mcp"
 
 echo ""
-echo "[OK] Alien-Beaker installed to: ${INSTALL_DIR}"
-echo "     Launch GUI:  alien-beaker"
-echo "     MCP Server:  alien-beaker-mcp"
+echo "[OK] Alien Browser installed to: ${INSTALL_DIR}"
+echo "     Launch GUI:  alien-browser"
+echo "     MCP Server:  alien-browser-mcp"
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
   *) echo "     NOTE: Add ${BIN_DIR} to your PATH (e.g. export PATH=\"\$HOME/.local/bin:\$PATH\")" ;;

@@ -1,11 +1,10 @@
 (aml 1
   (head
-    (title "Alien-Beaker Hello Drive")
+    (title "Welcome to Alien Browser")
     (caps none)
-    (theme
-      (style page (bg #0d1117) (fg #e6edf3) (pad 12px))))
+    (theme (style p (bg #0d1117) (fg #e6edf3) (pad 18px))))
   (view
-    (page :style page
-      (h1 "Alien-Beaker v0.1")
-      (p "Fork-by-Prompt I2P Decentralized WASM App-Net")
-      (btn "Fork & Mutate"))))
+    (page :style p
+      (h1 "Welcome to Alien Browser")
+      (p "A zero-clearnet, peer-to-peer WebAssembly app-net over I2P (.b32.i2p). Fork this landing page or use the Agent Chat sidebar to build your own WASM app.")
+      (btn "Test Zero-Import WASM Event"))))

@@ -1,29 +1,29 @@
-# Alien-Beaker Installer for Windows (x64)
-# Usage: irm https://raw.githubusercontent.com/arcticfoxweb/alien-beaker/main/install.ps1 | iex
-# Optional env: $env:ALIEN_BEAKER_VERSION = "v0.2.0"
+# Alien Browser Installer for Windows (x64)
+# Usage: irm https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/install.ps1 | iex
+# Optional env: $env:ALIEN_BROWSER_VERSION = "v0.2.0"
 $ErrorActionPreference = "Stop"
 
-$Repo = "arcticfoxweb/alien-beaker"
+$Repo = "arcticfoxweb/alien-browser"
 $SignerId = "release@alien-beaker"
 $SignNamespace = "alien-beaker-release"
 $PinnedPubKey = "release@alien-beaker ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICluZO6gQVosjhHyltSH49l+uy5MDYyuOh/XtuNC1R1B"
-$Asset = "alien-beaker-win-x64.zip"
+$Asset = "alien-browser-win-x64.zip"
 
-$Version = if ($env:ALIEN_BEAKER_VERSION) { $env:ALIEN_BEAKER_VERSION } else { "latest" }
+$Version = if ($env:ALIEN_BROWSER_VERSION) { $env:ALIEN_BROWSER_VERSION } else { "latest" }
 $BaseUrl = if ($Version -eq "latest") {
     "https://github.com/$Repo/releases/latest/download"
 } else {
     "https://github.com/$Repo/releases/download/$Version"
 }
 
-$InstallDir = if ($env:ALIEN_BEAKER_INSTALL_DIR) {
-    $env:ALIEN_BEAKER_INSTALL_DIR
+$InstallDir = if ($env:ALIEN_BROWSER_INSTALL_DIR) {
+    $env:ALIEN_BROWSER_INSTALL_DIR
 } else {
-    Join-Path $env:LOCALAPPDATA "AlienBeaker"
+    Join-Path $env:LOCALAPPDATA "AlienBrowser"
 }
 $ShimDir = Join-Path $InstallDir "shims"
 
-$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("alien-beaker-install-" + [Guid]::NewGuid().ToString("N"))
+$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("alien-browser-install-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
 
 try {
@@ -31,7 +31,7 @@ try {
     $SumsPath = Join-Path $TmpDir "SHA256SUMS.txt"
     $SigPath = Join-Path $TmpDir "SHA256SUMS.txt.sig"
 
-    Write-Host "[alien-beaker] Downloading $Asset ($Version)..." -ForegroundColor Cyan
+    Write-Host "[alien-browser] Downloading $Asset ($Version)..." -ForegroundColor Cyan
     Invoke-WebRequest -Uri "$BaseUrl/$Asset" -OutFile $ZipPath -UseBasicParsing
     Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath -UseBasicParsing
     Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt.sig" -OutFile $SigPath -UseBasicParsing
@@ -41,7 +41,7 @@ try {
     if ($SshKeygen) {
         $AllowedSigners = Join-Path $TmpDir "allowed_signers"
         [System.IO.File]::WriteAllText($AllowedSigners, "$PinnedPubKey`n", [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[alien-beaker] Verifying Ed25519 release signature..." -ForegroundColor Cyan
+        Write-Host "[alien-browser] Verifying Ed25519 release signature..." -ForegroundColor Cyan
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $SshKeygen.Source
         $psi.Arguments = "-Y verify -f `"$AllowedSigners`" -I `"$SignerId`" -n `"$SignNamespace`" -s `"$SigPath`""
@@ -83,24 +83,23 @@ try {
     }
     Write-Host "[OK] SHA-256 verified ($ActualSha)." -ForegroundColor Green
 
-    # 3. Extract cleanly into %LOCALAPPDATA%\AlienBeaker
+    # 3. Extract cleanly into %LOCALAPPDATA%\AlienBrowser
     if (Test-Path $InstallDir) {
         Remove-Item -Recurse -Force $InstallDir
     }
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     Expand-Archive -Path $ZipPath -DestinationPath $InstallDir -Force
 
-    # Create convenient CLI shims (`alien-beaker` and `alien-beaker-mcp`)
     New-Item -ItemType Directory -Path $ShimDir -Force | Out-Null
-    Set-Content -Path (Join-Path $ShimDir "alien-beaker.cmd") -Encoding ASCII -Value @"
+    Set-Content -Path (Join-Path $ShimDir "alien-browser.cmd") -Encoding ASCII -Value @"
 @echo off
-set "ALIEN_BEAKER_ROOT=$InstallDir"
-start "" "$InstallDir\AlienBeaker.Desktop.exe" %*
+set "ALIEN_BROWSER_ROOT=$InstallDir"
+start "" "$InstallDir\AlienBrowser.exe" %*
 "@
-    Set-Content -Path (Join-Path $ShimDir "alien-beaker-mcp.cmd") -Encoding ASCII -Value @"
+    Set-Content -Path (Join-Path $ShimDir "alien-browser-mcp.cmd") -Encoding ASCII -Value @"
 @echo off
 pushd "$InstallDir"
-"$InstallDir\alien-beaker-mcp.exe" --call xa-cli-main %*
+"$InstallDir\alien-browser-mcp.exe" --call xa-cli-main %*
 popd
 "@
 
@@ -115,9 +114,9 @@ popd
     }
 
     Write-Host ""
-    Write-Host "[OK] Alien-Beaker installed to: $InstallDir" -ForegroundColor Green
-    Write-Host "     Launch GUI:  alien-beaker" -ForegroundColor White
-    Write-Host "     MCP Server:  alien-beaker-mcp" -ForegroundColor White
+    Write-Host "[OK] Alien Browser installed to: $InstallDir" -ForegroundColor Green
+    Write-Host "     Launch GUI:  alien-browser" -ForegroundColor White
+    Write-Host "     MCP Server:  alien-browser-mcp" -ForegroundColor White
     Write-Host "     Note: For live in-app wasm32 compilation on Windows, WSL2 is auto-detected via bin\alien-wasm.cmd." -ForegroundColor DarkGray
 }
 finally {

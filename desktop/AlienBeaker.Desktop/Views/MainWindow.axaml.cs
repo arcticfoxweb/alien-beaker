@@ -63,10 +63,42 @@ public partial class MainWindow : Window
         Vm.IsDrawerOpen = !Vm.IsDrawerOpen;
     }
 
+    private void OnSelectAgentTab(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.SidebarTabIndex = 0;
+    }
+
+    private void OnSelectSourceTab(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.SidebarTabIndex = 1;
+    }
+
+    private void OnSelectMcpTab(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.SidebarTabIndex = 2;
+    }
+
+    private async void OnQuickPromptClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is null || sender is not Button { Tag: string prompt }) return;
+        await Vm.SendAgentChatAsync(prompt);
+        ChatScrollViewer?.ScrollToEnd();
+    }
+
+    private async void OnAgentPromptKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && Vm is not null)
+        {
+            await Vm.SendAgentChatAsync();
+            ChatScrollViewer?.ScrollToEnd();
+        }
+    }
+
     private async void OnPromptMutateClick(object? sender, RoutedEventArgs e)
     {
         if (Vm is null) return;
-        await Vm.PromptMutateAsync();
+        await Vm.SendAgentChatAsync();
+        ChatScrollViewer?.ScrollToEnd();
     }
 
     private async void OnHotReloadSourceClick(object? sender, RoutedEventArgs e)

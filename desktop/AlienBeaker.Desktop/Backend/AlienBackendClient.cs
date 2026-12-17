@@ -34,12 +34,18 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
 
     public static string ResolveDaemonPath(string rootDir)
     {
-        var exeName = OperatingSystem.IsWindows() ? "alien-beaker-desktopd.exe" : "alien-beaker-desktopd";
-        // 1. Installed standalone release layout (sibling to AlienBeaker.Desktop[.exe])
-        var sibling = Path.Combine(rootDir, exeName);
-        if (File.Exists(sibling)) return sibling;
-        // 2. Development repo checkout layout (`build/alien-beaker-desktopd[.exe]`)
-        return Path.Combine(rootDir, "build", exeName);
+        var names = OperatingSystem.IsWindows()
+            ? new[] { "alien-browser-desktopd.exe", "alien-beaker-desktopd.exe" }
+            : new[] { "alien-browser-desktopd", "alien-beaker-desktopd" };
+
+        foreach (var exeName in names)
+        {
+            var sibling = Path.Combine(rootDir, exeName);
+            if (File.Exists(sibling)) return sibling;
+            var inBuild = Path.Combine(rootDir, "build", exeName);
+            if (File.Exists(inBuild)) return inBuild;
+        }
+        return Path.Combine(rootDir, "build", names[0]);
     }
 
     public bool IsRunning => _proc is { HasExited: false };

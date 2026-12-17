@@ -1,6 +1,6 @@
-;;; src/desktop_cli.aln -- Standalone Zero-Libc Alien Desktop Daemon (`alien-beaker-desktopd[.exe]`)
+;;; src/desktop_cli.aln -- Standalone Zero-Libc Alien Browser Desktop Daemon (`alien-browser-desktopd[.exe]`)
 ;;; Works seamlessly both inside a dev repo checkout AND inside a standalone installed release bundle!
-;;; Run: ./alien-beaker-desktopd --call xa-cli-main
+;;; Run: ./alien-browser-desktopd (or --call xa-cli-main)
 
 (import result :as res)
 (import sh :as sh)
@@ -34,10 +34,14 @@
          (alien-bin (resolve-alien-bin))
          (lib-dir (resolve-lib-dir))
          (br0 (app/browser-new 800 500 101))
-         (seed-addr (ds/b32-i2p-from-pubkey "alien-beaker-default-hello-drive"))
-         (b0 (ds/drive-make-bundle "hello_drive" "0.1.0" seed-addr "" "" 1 (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0))
-         (br1 (unw (app/browser-put-drive br0 b0 "alien-beaker-default-hello-drive")))
+         (seed-addr (ds/b32-i2p-from-pubkey "alien-browser-welcome-landing-v0.2"))
+         (b0 (ds/drive-make-bundle "welcome" "0.2.0" seed-addr "" "" 1 (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0))
+         (br1 (unw (app/browser-put-drive br0 b0 "alien-browser-welcome-landing-v0.2")))
          (mst0 (mcp/mcp-state-new br1 alien-bin lib-dir
                                   "build/desktop_work" "build/desktop_seed" cheat))
          (dst0 (unw (db/desktop-state-new mst0 7656))))
     (db/desktop-stdio-loop dst0 2000)))
+
+;; Also run directly from C/Win64 `main` so standalone binaries launch cleanly with zero CLI flags!
+(def main () -> i64 (!io !fs !exec)
+  (xa-cli-main))

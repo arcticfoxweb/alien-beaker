@@ -1,10 +1,10 @@
 {
-  "schema": "alien-beaker-drive/v0.1",
-  "name": "hello_drive",
-  "version": "0.1.0",
-  "entry_aln": "app.aln",
+  "schema": "alien-browser-drive/v0.2",
+  "name": "welcome",
+  "version": "0.2.0",
+  "description": "Default forkable landing page for Alien Browser",
   "entry_wasm": "app.wasm",
   "entry_aml": "ui.aml",
-  "caps": ["CAP_WASM"],
-  "parent_drive": null
+  "source_aln": "app.aln",
+  "capabilities": ["ui_patch_aml", "drive_kv_rw", "i2p_msg"]
 }

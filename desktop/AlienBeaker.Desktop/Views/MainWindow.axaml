@@ -3,19 +3,22 @@
         xmlns:vm="using:AlienBeaker.Desktop.ViewModels"
         x:Class="AlienBeaker.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Title="Alien-Beaker — I2P Decentralized WASM Browser"
-        Width="1220" Height="760"
-        MinWidth="900" MinHeight="560"
+        Title="Alien Browser — Decentralized I2P WASM Browser"
+        Width="1260" Height="780"
+        MinWidth="920" MinHeight="580"
         Background="#0b0f14"
         Foreground="#e6edf3">
 
   <DockPanel>
-    <!-- Top Chrome: Tab Strip + Address Omnibox + Beaker Controls -->
+    <!-- Top Chrome: Tab Strip + Address Omnibox + Browser Controls -->
     <Border DockPanel.Dock="Top" Background="#121820" BorderBrush="#26303d" BorderThickness="0,0,0,1" Padding="10,8">
       <StackPanel Spacing="8">
         <!-- Row 1: Tab Bar & Zero-Clearnet / I2P Status Badges -->
-        <Grid ColumnDefinitions="*,Auto">
-          <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <TextBlock Grid.Column="0" Text="ALIEN BROWSER" FontSize="12" FontWeight="Bold"
+                     Foreground="#38bdf8" VerticalAlignment="Center" Margin="2,0,12,0" />
+
+          <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
             <ItemsControl ItemsSource="{Binding Tabs}">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
@@ -40,7 +43,7 @@
             </ItemsControl>
           </ScrollViewer>
 
-          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="10,0,0,0">
+          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="10,0,0,0">
             <Border Background="#0f2922" BorderBrush="#10b981" BorderThickness="1" CornerRadius="12" Padding="10,3">
               <TextBlock Text="ZERO CLEARNET" FontSize="11" FontWeight="SemiBold" Foreground="#34d399" />
             </Border>
@@ -50,33 +53,43 @@
           </StackPanel>
         </Grid>
 
-        <!-- Row 2: Omnibox + Fork + Dual Render Toggle + Vibe Drawer Toggle -->
+        <!-- Row 2: Omnibox + Fork App + Dual Render Toggle + Agent Sidebar Toggle -->
         <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto">
-          <Button Grid.Column="0" Content="Reload" Click="OnReloadClick"
-                  Background="#1b2430" Foreground="#e6edf3" CornerRadius="6" Padding="10,6" Margin="0,0,6,0" />
+          <Button Grid.Column="0" Click="OnReloadClick"
+                  Background="#1b2430" Foreground="#e6edf3" CornerRadius="6" Padding="10,6" Margin="0,0,6,0">
+            <TextBlock Text="Reload" />
+          </Button>
 
           <TextBox Grid.Column="1" x:Name="OmniboxTextBox"
                    Text="{Binding AddressBarText}"
-                   Watermark="Enter canonical 52-char .b32.i2p Beaker drive address..."
+                   Watermark="Enter canonical 52-char .b32.i2p app address..."
                    KeyDown="OnOmniboxKeyDown"
                    Background="#0b0f14" Foreground="#38bdf8" BorderBrush="#303d4d"
                    FontFamily="Monospace" FontSize="13" CornerRadius="6" Padding="10,6" />
 
-          <Button Grid.Column="2" x:Name="GoButton" Content="Go" Click="OnGoClick"
+          <Button Grid.Column="2" x:Name="GoButton" Click="OnGoClick"
                   Background="#1f6feb" Foreground="#ffffff" FontWeight="SemiBold"
-                  CornerRadius="6" Padding="12,6" Margin="6,0,0,0" />
+                  CornerRadius="6" Padding="12,6" Margin="6,0,0,0">
+            <TextBlock Text="Go" />
+          </Button>
 
-          <Button Grid.Column="3" x:Name="ForkButton" Content="Fork Drive" Click="OnForkClick"
+          <Button Grid.Column="3" x:Name="ForkButton" Click="OnForkClick"
                   Background="#059669" Foreground="#ffffff" FontWeight="SemiBold"
-                  CornerRadius="6" Padding="12,6" Margin="6,0,0,0" />
+                  CornerRadius="6" Padding="12,6" Margin="6,0,0,0">
+            <TextBlock Text="Fork App" />
+          </Button>
 
-          <Button Grid.Column="4" x:Name="RenderModeButton" Content="{Binding RenderModeButtonLabel}" Click="OnToggleRenderModeClick"
+          <Button Grid.Column="4" x:Name="RenderModeButton" Click="OnToggleRenderModeClick"
                   Background="#1b2430" Foreground="#e6edf3" BorderBrush="#303d4d" BorderThickness="1"
-                  CornerRadius="6" Padding="10,6" Margin="6,0,0,0" />
+                  CornerRadius="6" Padding="10,6" Margin="6,0,0,0">
+            <TextBlock Text="{Binding RenderModeButtonLabel}" />
+          </Button>
 
-          <Button Grid.Column="5" x:Name="DrawerToggleButton" Content="Vibe Drawer" Click="OnToggleDrawerClick"
+          <Button Grid.Column="5" x:Name="DrawerToggleButton" Click="OnToggleDrawerClick"
                   Background="#2d1f47" Foreground="#d8b4fe" BorderBrush="#7c3aed" BorderThickness="1"
-                  CornerRadius="6" Padding="10,6" Margin="6,0,0,0" />
+                  CornerRadius="6" Padding="10,6" Margin="6,0,0,0">
+            <TextBlock Text="Agent Sidebar" />
+          </Button>
         </Grid>
 
         <!-- Security / Compiler Diagnostic Banner -->
@@ -94,41 +107,112 @@
       </Grid>
     </Border>
 
-    <!-- Center Split: Sandboxed WASM Viewport + Collapsible Vibe-Prompt / .aln Inspector -->
+    <!-- Center Split: Sandboxed WASM Viewport + Cursor-Style Dev Agent Sidebar -->
     <Grid ColumnDefinitions="*,Auto">
       <!-- Left: Sandboxed Guest App Viewport -->
       <Border Grid.Column="0" Padding="14" Background="#0b0f14">
         <ContentControl x:Name="AppViewport" Content="{Binding ViewportContent}" />
       </Border>
 
-      <!-- Right: Collapsible Vibe-Compiler & Source Inspector Drawer -->
-      <Border Grid.Column="1" Width="430" IsVisible="{Binding IsDrawerOpen}"
-              Background="#11161f" BorderBrush="#26303d" BorderThickness="1,0,0,0" Padding="14">
+      <!-- Right: Cursor-Style AI Agent Chat / Source (.aln) / MCP Sidebar -->
+      <Border Grid.Column="1" Width="440" IsVisible="{Binding IsDrawerOpen}"
+              Background="#10151e" BorderBrush="#26303d" BorderThickness="1,0,0,0" Padding="12">
         <DockPanel>
-          <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,12">
-            <TextBlock Text="VIBE-COMPILER (OFFLINE Q8_0 + LoRA)" FontSize="12" FontWeight="Bold" Foreground="#a78bfa" />
-            <TextBox x:Name="VibePromptBox"
-                     Text="{Binding VibePromptText}"
-                     Watermark="Describe how to mutate this forked .b32.i2p app..."
-                     AcceptsReturn="False"
-                     Background="#0b0f14" Foreground="#e6edf3" BorderBrush="#303d4d"
-                     CornerRadius="6" Padding="8,6" FontSize="13" />
-            <Button x:Name="MutateButton"
-                    Click="OnPromptMutateClick"
-                    Background="#7c3aed" Foreground="#ffffff" FontWeight="SemiBold"
-                    CornerRadius="6" Padding="12,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
-              <TextBlock Text="Mutate &amp; Compile (Offline Q8_0+LoRA)" />
+          <!-- Sidebar Mode Tabs: Agent Chat | Source (.aln) | MCP -->
+          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,*,*" Margin="0,0,0,10">
+            <Button Grid.Column="0" x:Name="AgentTabBtn" Click="OnSelectAgentTab"
+                    Background="#2d1f47" Foreground="#e9d5ff" BorderBrush="#7c3aed" BorderThickness="1"
+                    CornerRadius="6,0,0,6" Padding="8,6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+              <TextBlock Text="Agent Chat" FontSize="12" FontWeight="SemiBold" />
             </Button>
-          </StackPanel>
+            <Button Grid.Column="1" x:Name="SourceTabBtn" Click="OnSelectSourceTab"
+                    Background="#18202c" Foreground="#cbd5e1" BorderBrush="#2b3748" BorderThickness="0,1,0,1"
+                    CornerRadius="0" Padding="8,6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+              <TextBlock Text="Source (.aln)" FontSize="12" FontWeight="SemiBold" />
+            </Button>
+            <Button Grid.Column="2" x:Name="McpTabBtn" Click="OnSelectMcpTab"
+                    Background="#18202c" Foreground="#cbd5e1" BorderBrush="#2b3748" BorderThickness="1"
+                    CornerRadius="0,6,6,0" Padding="8,6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+              <TextBlock Text="MCP Setup" FontSize="12" FontWeight="SemiBold" />
+            </Button>
+          </Grid>
 
-          <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,10,0,0">
-            <Button x:Name="CompileSourceButton" Content="Compile &amp; Hot-Reload .aln (wasm32)"
-                    Click="OnHotReloadSourceClick"
+          <!-- TAB 0: Cursor-Style Agent Chat -->
+          <DockPanel IsVisible="{Binding IsAgentTabActive}">
+            <!-- Bottom Composer + One-Click Starter Chips -->
+            <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,10,0,0">
+              <WrapPanel Orientation="Horizontal">
+                <Button Tag="Build a dark theme encrypted i2p chat" Click="OnQuickPromptClick"
+                        Background="#1a2232" Foreground="#93c5fd" BorderBrush="#2a3952" BorderThickness="1"
+                        CornerRadius="12" Padding="8,3" Margin="0,0,6,6">
+                  <TextBlock Text="Dark I2P Chat" FontSize="11" />
+                </Button>
+                <Button Tag="Build a private p2p notes vault kv store" Click="OnQuickPromptClick"
+                        Background="#1a2232" Foreground="#6ee7b7" BorderBrush="#2a3952" BorderThickness="1"
+                        CornerRadius="12" Padding="8,3" Margin="0,0,6,6">
+                  <TextBlock Text="P2P Notes Vault" FontSize="11" />
+                </Button>
+                <Button Tag="Make an anonymous decentralized i2p board feed" Click="OnQuickPromptClick"
+                        Background="#1a2232" Foreground="#fcd34d" BorderBrush="#2a3952" BorderThickness="1"
+                        CornerRadius="12" Padding="8,3" Margin="0,0,6,6">
+                  <TextBlock Text="I2P Board" FontSize="11" />
+                </Button>
+                <Button Tag="Explain this app" Click="OnQuickPromptClick"
+                        Background="#1a2232" Foreground="#d8b4fe" BorderBrush="#2a3952" BorderThickness="1"
+                        CornerRadius="12" Padding="8,3" Margin="0,0,0,6">
+                  <TextBlock Text="Explain App" FontSize="11" />
+                </Button>
+              </WrapPanel>
+
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBox Grid.Column="0" x:Name="VibePromptBox"
+                         Text="{Binding VibePromptText}"
+                         Watermark="Ask Agent to fork &amp; build an Alien WASM app..."
+                         KeyDown="OnAgentPromptKeyDown"
+                         Background="#0b0f14" Foreground="#e6edf3" BorderBrush="#303d4d"
+                         CornerRadius="6" Padding="9,7" FontSize="12" />
+                <Button Grid.Column="1" x:Name="MutateButton" Click="OnPromptMutateClick"
+                        Background="#7c3aed" Foreground="#ffffff" FontWeight="SemiBold"
+                        CornerRadius="6" Padding="14,7" Margin="6,0,0,0">
+                  <TextBlock Text="Send" />
+                </Button>
+              </Grid>
+            </StackPanel>
+
+            <!-- Scrollable Chat Thread -->
+            <ScrollViewer x:Name="ChatScrollViewer" VerticalScrollBarVisibility="Auto">
+              <ItemsControl x:Name="ChatList" ItemsSource="{Binding ChatMessages}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ChatMessageViewModel">
+                    <Border Background="{Binding BubbleBackground}"
+                            BorderBrush="{Binding BubbleBorder}"
+                            BorderThickness="2,1,1,1"
+                            CornerRadius="8"
+                            Padding="10,8"
+                            Margin="0,0,0,8">
+                      <StackPanel Spacing="4">
+                        <TextBlock Text="{Binding Role}" FontSize="11" FontWeight="Bold" Foreground="{Binding RoleForeground}" />
+                        <SelectableTextBlock Text="{Binding Body}" FontSize="12" Foreground="#e6edf3" TextWrapping="Wrap" />
+                        <Border IsVisible="{Binding HasMeta}" Background="#0b0f14" CornerRadius="4" Padding="6,3" Margin="0,2,0,0">
+                          <TextBlock Text="{Binding Meta}" FontSize="10" FontFamily="Monospace" Foreground="#94a3b8" TextWrapping="Wrap" />
+                        </Border>
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </DockPanel>
+
+          <!-- TAB 1: Direct .aln Source Code Editor -->
+          <DockPanel IsVisible="{Binding IsSourceTabActive}">
+            <Button DockPanel.Dock="Bottom" x:Name="CompileSourceButton" Click="OnHotReloadSourceClick"
                     Background="#1f6feb" Foreground="#ffffff" FontWeight="SemiBold"
-                    CornerRadius="6" Padding="12,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
-          </StackPanel>
+                    CornerRadius="6" Padding="12,8" Margin="0,10,0,0"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+              <TextBlock Text="Compile &amp; Hot-Reload .aln (wasm32)" />
+            </Button>
 
-          <DockPanel>
             <TextBlock DockPanel.Dock="Top" Text="APP.ALN SOURCE (--strict-types --wasm-embedded)"
                        FontSize="11" FontWeight="SemiBold" Foreground="#94a3b8" Margin="0,0,0,6" />
             <TextBox x:Name="SourceAlnBox"
@@ -139,6 +223,19 @@
                      Background="#0b0f14" Foreground="#cbd5e1" BorderBrush="#303d4d"
                      CornerRadius="6" Padding="8" />
           </DockPanel>
+
+          <!-- TAB 2: External LLM MCP Integration Snippet -->
+          <StackPanel IsVisible="{Binding IsMcpTabActive}" Spacing="10">
+            <TextBlock Text="CONNECT EXTERNAL LLMs VIA MCP" FontSize="12" FontWeight="Bold" Foreground="#38bdf8" />
+            <TextBlock Text="Want Claude Desktop, Cursor, or Windsurf to edit live .b32.i2p apps directly? Add this stdio MCP server:"
+                       FontSize="12" Foreground="#cbd5e1" TextWrapping="Wrap" />
+            <TextBox Text="{Binding McpConfigSnippet}" IsReadOnly="True" AcceptsReturn="True"
+                     FontFamily="Monospace" FontSize="12" Height="160"
+                     Background="#0b0f14" Foreground="#34d399" BorderBrush="#303d4d"
+                     CornerRadius="6" Padding="10" />
+            <TextBlock Text="Exposed MCP Tools: inspect_drive · fork_drive · compile_verify (~100ms) · hot_reload_and_seed"
+                       FontSize="11" FontFamily="Monospace" Foreground="#94a3b8" TextWrapping="Wrap" />
+          </StackPanel>
         </DockPanel>
       </Border>
     </Grid>

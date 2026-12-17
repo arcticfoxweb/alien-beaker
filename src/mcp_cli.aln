@@ -1,7 +1,6 @@
-;;; src/mcp_cli.aln -- Standalone Pure-Alien Stdio MCP Server Executable (`alien-beaker-mcp[.exe]`)
-;;; Works seamlessly both inside a dev repo checkout AND inside an installed release bundle!
-;;; Build: make mcp-bin
-;;; Run:   ./alien-beaker-mcp --call xa-cli-main
+;;; src/mcp_cli.aln -- Standalone Pure-Alien Stdio MCP Server Executable (`alien-browser-mcp[.exe]`)
+;;; Works seamlessly both inside a dev repo checkout AND inside a standalone installed release bundle!
+;;; Run: ./alien-browser-mcp (or --call xa-cli-main)
 
 (import result :as res)
 (import sh :as sh)
@@ -34,9 +33,12 @@
          (alien-bin (resolve-alien-bin))
          (lib-dir (resolve-lib-dir))
          (br0 (app/browser-new 800 600 1))
-         (seed-addr (ds/b32-i2p-from-pubkey "alien-beaker-default-hello-drive"))
-         (b0 (ds/drive-make-bundle "hello_drive" "0.1.0" seed-addr "" "" 1 (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0))
-         (br1 (unw (app/browser-put-drive br0 b0 "alien-beaker-default-hello-drive")))
+         (seed-addr (ds/b32-i2p-from-pubkey "alien-browser-welcome-landing-v0.2"))
+         (b0 (ds/drive-make-bundle "welcome" "0.2.0" seed-addr "" "" 1 (hc/CAP-BEAKER-DEFAULT) aln0 wasm0 aml0))
+         (br1 (unw (app/browser-put-drive br0 b0 "alien-browser-welcome-landing-v0.2")))
          (st0 (mcp/mcp-state-new br1 alien-bin lib-dir
                                  "build/mcp_work" "build/mcp_seed" cheat)))
     (mcp/mcp-stdio-loop st0 1000)))
+
+(def main () -> i64 (!io !fs !exec)
+  (xa-cli-main))

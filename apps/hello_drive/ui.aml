@@ -2,7 +2,7 @@
   (head
     (title "Welcome to Alien Browser")
     (caps none)
-    (theme (style p (bg #0d1117) (fg #e6edf3) (pad 18px))))
+    (theme (style p (bg #090c10) (fg #d8e0e7) (pad 18px))))
   (view
     (page :style p
       (h1 "Welcome to Alien Browser")

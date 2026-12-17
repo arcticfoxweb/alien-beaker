@@ -326,7 +326,7 @@
                  ((equal meth "initialize")
                   (let ((init-res (map "protocolVersion" "2024-11-05"
                                        "capabilities" (map "tools" (map))
-                                       "serverInfo" (map "name" "alien-browser-mcp" "version" "0.2.2"))))
+                                       "serverInfo" (map "name" "alien-browser-mcp" "version" "0.2.3"))))
                     (make-mcpstepres st (rpc/encode-result id init-res))))
                  ((equal meth "tools/list")
                   (make-mcpstepres st (rpc/encode-result id (tools-list-obj))))

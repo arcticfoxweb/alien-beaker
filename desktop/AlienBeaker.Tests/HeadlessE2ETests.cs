@@ -121,7 +121,7 @@ public sealed class HeadlessE2ETests
             // 6. Toggle live to Alien BrowserShell PNG pixel-blit mode & verify Image control renders
             vm.UsePixelMode = true;
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal("View: Alien Pixels", vm.RenderModeButtonLabel);
+            Assert.Equal("VIEW: PIXEL", vm.RenderModeButtonLabel);
             Assert.Single(viewport.GetVisualDescendants().OfType<Image>());
 
             // 7. Switch to Source (.aln) tab & verify broken .aln catches compiler error cleanly
@@ -283,5 +283,73 @@ public sealed class HeadlessE2ETests
         await proc.WaitForExitAsync();
         Assert.Equal(0, proc.ExitCode);
         return stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+    }
+
+    [AvaloniaFact]
+    public async Task RealBrowserShellTabs_NewSwitchClose_AndBackForwardHistory()
+    {
+        var root = SecurityInvariantTests.FindRepoRoot();
+        await using var backend = new AlienBackendClient(root);
+        using var vm = new MainWindowViewModel(backend);
+        var win = new MainWindow(vm);
+        win.Show();
+
+        try
+        {
+            await vm.InitializeAsync();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Single(vm.Tabs);
+            Assert.Equal("SLOTS 1/8", vm.TabSlotSummary);
+            Assert.Equal(0, vm.ActiveTab!.SlotIdx);
+            var tab0Id = vm.ActiveTab.TabId;
+            var seedAddr = vm.ActiveTab.DriveAddr;
+
+            // Open a real 2nd isolated BrowserShell slot via [+] New Tab
+            await vm.NewTabAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(2, vm.Tabs.Count);
+            Assert.Equal("SLOTS 2/8", vm.TabSlotSummary);
+            Assert.Equal(1, vm.ActiveTab!.SlotIdx);
+            var tab1Id = vm.ActiveTab.TabId;
+            Assert.NotEqual(tab0Id, tab1Id);
+
+            // Fork inside Tab 1 -> spawns 3rd BrowserShell slot (S2)
+            await vm.ForkActiveDriveAsync("tactical_notes", "tab-test-fork-seed");
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.Tabs.Count >= 3);
+            var forkAddr = vm.ActiveTab!.DriveAddr;
+            Assert.NotEqual(seedAddr, forkAddr);
+
+            // Switch back to Tab 0 (S0) and verify Back/Forward navigation within Tab 0
+            await vm.SwitchTabByIdAsync(tab0Id);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(tab0Id, vm.ActiveTab!.TabId);
+            Assert.Equal(0, vm.ActiveTab.SlotIdx);
+
+            await vm.NavigateAsync(forkAddr, "nav-to-fork");
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(vm.CanGoBack);
+            Assert.Equal(forkAddr, vm.ActiveTab.DriveAddr);
+
+            await vm.GoBackAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(seedAddr, vm.ActiveTab.DriveAddr);
+            Assert.True(vm.CanGoForward);
+
+            await vm.GoForwardAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(forkAddr, vm.ActiveTab.DriveAddr);
+
+            // Close Tab 1 (S1) and verify tab strip shrinks cleanly
+            var beforeClose = vm.Tabs.Count;
+            await vm.CloseTabByIdAsync(tab1Id);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(beforeClose - 1, vm.Tabs.Count);
+        }
+        finally
+        {
+            win.Close();
+        }
     }
 }

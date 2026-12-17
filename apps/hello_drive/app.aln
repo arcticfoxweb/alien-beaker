@@ -20,7 +20,7 @@
                 (t
                  (cat "Live Sandbox Input: " msg " - click a button below or chat with the Agent sidebar to fork and rewrite this page live."))))
             (aml (cat "(aml 1 (head (title \"Welcome to Alien Browser\") (caps none) "
-                      "(theme (style p (bg #0d1117) (fg #e6edf3) (pad 18px)))) "
+                      "(theme (style p (bg #090c10) (fg #d8e0e7) (pad 18px)))) "
                       "(view (page :style p "
                       "(h1 \"Welcome to Alien Browser\") "
                       "(p \"A zero-clearnet, peer-to-peer WebAssembly app-net over I2P (.b32.i2p). Every page is a forkable, zero-import WASM app - no cookies, no trackers, no raw OS access.\") "

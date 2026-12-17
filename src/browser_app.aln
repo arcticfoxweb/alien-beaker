@@ -10,6 +10,7 @@
           beakerbrowser-active-aml beakerbrowser-last-png beakerbrowser-last-fuel
           beakerbrowser-drive-kv beakerbrowser-i2p-outbox
           browser-new browser-put-drive browser-load-drive
+          browser-tab-new browser-tab-switch browser-tab-close
           browser-apply-effect browser-hot-reload browser-kv-get)
 
   (import result :as res)
@@ -146,6 +147,51 @@
   ;; Read KV value strictly scoped to `addr` (other drives cannot read it).
   (def browser-kv-get ((br BeakerBrowser) (addr str) (key str)) -> (? str)
     (get (beakerbrowser-drive-kv br) (cat addr ":" key)))
+
+  ;; Open a new isolated AlienOS BrowserShell tab slot (`tab-0..tab-7`, monotonic slot-gen).
+  (def browser-tab-new ((br BeakerBrowser) (title str)) -> (res/Result BeakerBrowser str)
+    (match (sh/shell-step (beakerbrowser-shell br) (sh/EvTabNew title))
+      ((res/Err e) (res/Err (cat "ERR_TAB_NEW: " e)))
+      ((res/Ok sh1)
+       (res/Ok (make-beakerbrowser
+                 sh1
+                 (beakerbrowser-store br)
+                 (beakerbrowser-active-addr br)
+                 (beakerbrowser-active-aml br)
+                 (beakerbrowser-last-png br)
+                 (beakerbrowser-last-fuel br)
+                 (beakerbrowser-drive-kv br)
+                 (beakerbrowser-i2p-outbox br))))))
+
+  ;; Switch active isolated BrowserShell tab slot by index.
+  (def browser-tab-switch ((br BeakerBrowser) (idx i64)) -> (res/Result BeakerBrowser str)
+    (match (sh/shell-step (beakerbrowser-shell br) (sh/EvTabSwitch idx))
+      ((res/Err e) (res/Err (cat "ERR_TAB_SWITCH: " e)))
+      ((res/Ok sh1)
+       (res/Ok (make-beakerbrowser
+                 sh1
+                 (beakerbrowser-store br)
+                 (beakerbrowser-active-addr br)
+                 (beakerbrowser-active-aml br)
+                 (beakerbrowser-last-png br)
+                 (beakerbrowser-last-fuel br)
+                 (beakerbrowser-drive-kv br)
+                 (beakerbrowser-i2p-outbox br))))))
+
+  ;; Close an isolated BrowserShell tab slot (respawns clean slot 0 if closing last tab).
+  (def browser-tab-close ((br BeakerBrowser) (idx i64)) -> (res/Result BeakerBrowser str)
+    (match (sh/shell-step (beakerbrowser-shell br) (sh/EvTabClose idx))
+      ((res/Err e) (res/Err (cat "ERR_TAB_CLOSE: " e)))
+      ((res/Ok sh1)
+       (res/Ok (make-beakerbrowser
+                 sh1
+                 (beakerbrowser-store br)
+                 (beakerbrowser-active-addr br)
+                 (beakerbrowser-active-aml br)
+                 (beakerbrowser-last-png br)
+                 (beakerbrowser-last-fuel br)
+                 (beakerbrowser-drive-kv br)
+                 (beakerbrowser-i2p-outbox br))))))
 
   ;; Live Hot-Reload: updates writable drive in DriveStore (gen -> gen + 1), re-executes new WASM, repaints PNG!
   (def browser-hot-reload ((br BeakerBrowser) (addr str) (new-ver str)

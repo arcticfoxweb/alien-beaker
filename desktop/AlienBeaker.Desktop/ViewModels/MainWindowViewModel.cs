@@ -12,20 +12,22 @@ namespace AlienBeaker.Desktop.ViewModels;
 
 public sealed class ChatMessageViewModel
 {
-    public string Role { get; init; } = "Agent";
+    public string Role { get; init; } = "AGENT";
     public string Body { get; init; } = string.Empty;
     public string Meta { get; init; } = string.Empty;
     public bool IsUser { get; init; }
     public bool IsError { get; init; }
 
-    public string BubbleBackground => IsError ? "#2d1117" : (IsUser ? "#1e293b" : "#141b26");
-    public string BubbleBorder => IsError ? "#f85149" : (IsUser ? "#38bdf8" : "#7c3aed");
-    public string RoleForeground => IsError ? "#ff7b72" : (IsUser ? "#7dd3fc" : "#c4b5fd");
+    public string RoleTag => IsError ? "!! FAULT" : (IsUser ? ">> OPERATOR" : ":: ALIEN AGENT");
+    public string BubbleBackground => IsError ? "#1b0b0b" : (IsUser ? "#11161d" : "#0b0f14");
+    public string BubbleBorder => IsError ? "#d94040" : (IsUser ? "#d99b26" : "#3fa364");
+    public string RoleForeground => IsError ? "#f26b6b" : (IsUser ? "#f0b849" : "#56c77e");
     public bool HasMeta => !string.IsNullOrWhiteSpace(Meta);
 }
 
 public sealed class BrowserTabViewModel : INotifyPropertyChanged
 {
+    private string _driveAddr = string.Empty;
     private string _name = string.Empty;
     private string _version = string.Empty;
     private int _gen;
@@ -39,8 +41,22 @@ public sealed class BrowserTabViewModel : INotifyPropertyChanged
     private string _contentRoot = string.Empty;
     private string _template = string.Empty;
     private string _seededDir = string.Empty;
+    private int _slotIdx;
+    private int _slotGen = 1;
+    private int _navToken = 1;
+    private bool _isActive;
 
-    public string DriveAddr { get; init; } = string.Empty;
+    public int TabId { get; init; }
+    public List<string> History { get; } = new();
+    public int HistoryIndex { get; set; } = -1;
+    public bool CanGoBack => HistoryIndex > 0;
+    public bool CanGoForward => HistoryIndex >= 0 && HistoryIndex < History.Count - 1;
+
+    public string DriveAddr
+    {
+        get => _driveAddr;
+        set { _driveAddr = value; OnPropertyChanged(); OnPropertyChanged(nameof(ShortAddr)); }
+    }
 
     public string Name { get => _name; set { _name = value; OnPropertyChanged(); OnPropertyChanged(nameof(TabHeader)); } }
     public string Version { get => _version; set { _version = value; OnPropertyChanged(); } }
@@ -55,12 +71,47 @@ public sealed class BrowserTabViewModel : INotifyPropertyChanged
     public string ContentRoot { get => _contentRoot; set { _contentRoot = value; OnPropertyChanged(); } }
     public string Template { get => _template; set { _template = value; OnPropertyChanged(); } }
     public string SeededDir { get => _seededDir; set { _seededDir = value; OnPropertyChanged(); } }
+    public int SlotIdx { get => _slotIdx; set { _slotIdx = value; OnPropertyChanged(); OnPropertyChanged(nameof(TabHeader)); } }
+    public int SlotGen { get => _slotGen; set { _slotGen = value; OnPropertyChanged(); } }
+    public int NavToken { get => _navToken; set { _navToken = value; OnPropertyChanged(); } }
+
+    public bool IsActive
+    {
+        get => _isActive;
+        set
+        {
+            if (_isActive == value) return;
+            _isActive = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(TabTopRailBrush));
+            OnPropertyChanged(nameof(TabBackground));
+            OnPropertyChanged(nameof(TabForeground));
+            OnPropertyChanged(nameof(TabBorderBrush));
+        }
+    }
+
+    public string TabTopRailBrush => IsActive ? "#d99b26" : "#182028";
+    public string TabBackground => IsActive ? "#141a21" : "#0b0f14";
+    public string TabForeground => IsActive ? "#f0b849" : "#8b9cad";
+    public string TabBorderBrush => IsActive ? "#34414f" : "#1e262e";
 
     public string ShortAddr => DriveAddr.Length >= 16 ? $"{DriveAddr[..12]}..b32.i2p" : DriveAddr;
-    public string TabHeader => $"{Name} g{Gen}{(Writable ? " *" : "")}";
+    public string TabHeader => $"[S{SlotIdx}] {Name} g{Gen}{(Writable ? " *" : "")}";
+
+    public void RecordHistory(string addr)
+    {
+        if (string.IsNullOrWhiteSpace(addr)) return;
+        if (HistoryIndex >= 0 && HistoryIndex < History.Count && string.Equals(History[HistoryIndex], addr, StringComparison.Ordinal))
+            return;
+        if (HistoryIndex < History.Count - 1)
+            History.RemoveRange(HistoryIndex + 1, History.Count - HistoryIndex - 1);
+        History.Add(addr);
+        HistoryIndex = History.Count - 1;
+    }
 
     public void ApplySnapshot(TabSnapshotPayload snap)
     {
+        if (!string.IsNullOrWhiteSpace(snap.DriveAddr)) DriveAddr = snap.DriveAddr;
         Name = snap.Name;
         Version = snap.Version;
         Gen = snap.Gen;
@@ -74,6 +125,9 @@ public sealed class BrowserTabViewModel : INotifyPropertyChanged
         ContentRoot = snap.ContentRoot;
         if (!string.IsNullOrEmpty(snap.Template)) Template = snap.Template;
         if (!string.IsNullOrEmpty(snap.SeededDir)) SeededDir = snap.SeededDir;
+        SlotIdx = snap.ShellSlotIdx;
+        if (snap.ShellSlotGen > 0) SlotGen = snap.ShellSlotGen;
+        if (snap.ShellNavToken > 0) NavToken = snap.ShellNavToken;
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -95,6 +149,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     private string? _pendingWatchAddr;
     private bool _pendingWatchIsAln;
     private DateTime _ignoreDiskUntilUtc = DateTime.MinValue;
+    private int _nextTabId = 1;
+    private string _defaultSeedAddr = string.Empty;
     private bool _disposed;
 
     [GeneratedRegex("^[a-z2-7]{52}\\.b32\\.i2p$", RegexOptions.CultureInvariant)]
@@ -200,7 +256,21 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
         }
     }
 
-    public string RenderModeButtonLabel => UsePixelMode ? "View: Alien Pixels" : "View: Native AML";
+    public string RenderModeButtonLabel => UsePixelMode ? "VIEW: PIXEL" : "VIEW: AML";
+    public string TabSlotSummary => $"SLOTS {Tabs.Count}/8";
+    public bool CanAddTab => Tabs.Count < 8;
+    public bool CanGoBack => ActiveTab?.CanGoBack == true;
+    public bool CanGoForward => ActiveTab?.CanGoForward == true;
+
+    public string AgentTabTopRail => IsAgentTabActive ? "#d99b26" : "#182028";
+    public string SourceTabTopRail => IsSourceTabActive ? "#d99b26" : "#182028";
+    public string McpTabTopRail => IsMcpTabActive ? "#d99b26" : "#182028";
+    public string AgentTabBg => IsAgentTabActive ? "#141a21" : "#0b0f14";
+    public string SourceTabBg => IsSourceTabActive ? "#141a21" : "#0b0f14";
+    public string McpTabBg => IsMcpTabActive ? "#141a21" : "#0b0f14";
+    public string AgentTabFg => IsAgentTabActive ? "#f0b849" : "#8092a3";
+    public string SourceTabFg => IsSourceTabActive ? "#f0b849" : "#8092a3";
+    public string McpTabFg => IsMcpTabActive ? "#f0b849" : "#8092a3";
 
     public bool IsDrawerOpen
     {
@@ -219,6 +289,15 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
             OnPropertyChanged(nameof(IsAgentTabActive));
             OnPropertyChanged(nameof(IsSourceTabActive));
             OnPropertyChanged(nameof(IsMcpTabActive));
+            OnPropertyChanged(nameof(AgentTabTopRail));
+            OnPropertyChanged(nameof(SourceTabTopRail));
+            OnPropertyChanged(nameof(McpTabTopRail));
+            OnPropertyChanged(nameof(AgentTabBg));
+            OnPropertyChanged(nameof(SourceTabBg));
+            OnPropertyChanged(nameof(McpTabBg));
+            OnPropertyChanged(nameof(AgentTabFg));
+            OnPropertyChanged(nameof(SourceTabFg));
+            OnPropertyChanged(nameof(McpTabFg));
         }
     }
 
@@ -282,19 +361,24 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
             Tabs.Clear();
             foreach (var d in list.Drives)
             {
+                if (string.IsNullOrEmpty(_defaultSeedAddr)) _defaultSeedAddr = d.DriveAddr;
                 Tabs.Add(new BrowserTabViewModel
                 {
+                    TabId = _nextTabId++,
                     DriveAddr = d.DriveAddr,
                     Name = d.Name,
                     Version = d.Version,
                     Gen = d.Gen,
                     Writable = d.Writable,
                     ContentRoot = d.ContentRoot,
+                    SlotIdx = Tabs.Count,
                 });
             }
+            NotifyTabChrome();
 
             if (Tabs.Count > 0)
             {
+                SetActiveTabVisual(Tabs[0]);
                 await NavigateAsync(Tabs[0].DriveAddr, "first-launch", ct);
             }
             StartDrivesWatcher();
@@ -325,7 +409,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
             }
 
             var snap = await _backend.OpenDriveAsync(addr, eventInput, ct);
-            UpsertAndActivateTab(snap);
+            UpdateCurrentOrUpsertTab(snap, recordHistory: true);
         }
         catch (BackendRpcException ex)
         {
@@ -334,6 +418,158 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
         catch (Exception ex)
         {
             ShowError("Navigation Error", ex.Message);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    public async Task NewTabAsync(string? driveAddr = null, CancellationToken ct = default)
+    {
+        if (Tabs.Count >= 8)
+        {
+            BannerText = "MAX SLOTS REACHED (8/8): AlienOS BrowserShell isolates at most 8 concurrent tab slots. Close a tab first.";
+            return;
+        }
+        BannerText = string.Empty;
+        IsBusy = true;
+        try
+        {
+            var target = !string.IsNullOrWhiteSpace(driveAddr)
+                ? driveAddr!
+                : (!string.IsNullOrWhiteSpace(_defaultSeedAddr) ? _defaultSeedAddr : (ActiveTab?.DriveAddr ?? string.Empty));
+            var snap = await _backend.NewTabAsync(target, "New Tab", "tab-new", ct);
+            var tab = new BrowserTabViewModel { TabId = _nextTabId++, DriveAddr = snap.DriveAddr };
+            tab.ApplySnapshot(snap);
+            tab.RecordHistory(snap.DriveAddr);
+            Tabs.Add(tab);
+            SetActiveTabVisual(tab);
+            RefreshViewport();
+            RefreshTelemetry();
+            NotifyTabChrome();
+        }
+        catch (Exception ex)
+        {
+            ShowError("New Tab Failed", ex.Message);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    public async Task SwitchTabByIdAsync(int tabId, CancellationToken ct = default)
+    {
+        var idx = -1;
+        for (var i = 0; i < Tabs.Count; i++)
+        {
+            if (Tabs[i].TabId == tabId) { idx = i; break; }
+        }
+        if (idx < 0) return;
+        var tab = Tabs[idx];
+        BannerText = string.Empty;
+        IsBusy = true;
+        try
+        {
+            var snap = await _backend.SwitchTabAsync(idx, tab.DriveAddr, "tab-switch", ct);
+            tab.ApplySnapshot(snap);
+            SetActiveTabVisual(tab);
+            RefreshViewport();
+            RefreshTelemetry();
+            NotifyTabChrome();
+        }
+        catch (Exception ex)
+        {
+            ShowError("Tab Switch Failed", ex.Message);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    public async Task CloseTabByIdAsync(int tabId, CancellationToken ct = default)
+    {
+        var idx = -1;
+        for (var i = 0; i < Tabs.Count; i++)
+        {
+            if (Tabs[i].TabId == tabId) { idx = i; break; }
+        }
+        if (idx < 0) return;
+        BannerText = string.Empty;
+        IsBusy = true;
+        try
+        {
+            await _backend.CloseTabAsync(idx, ct);
+            if (Tabs.Count == 1)
+            {
+                // BrowserShell cleanly respawns slot 0 when closing the final tab
+                var seed = !string.IsNullOrWhiteSpace(_defaultSeedAddr) ? _defaultSeedAddr : Tabs[0].DriveAddr;
+                var snap = await _backend.OpenDriveAsync(seed, "tab-respawn", ct);
+                Tabs[0].History.Clear();
+                Tabs[0].HistoryIndex = -1;
+                Tabs[0].ApplySnapshot(snap);
+                Tabs[0].RecordHistory(snap.DriveAddr);
+                SetActiveTabVisual(Tabs[0]);
+                RefreshViewport();
+                RefreshTelemetry();
+                NotifyTabChrome();
+                return;
+            }
+
+            var wasActive = Tabs[idx] == ActiveTab;
+            Tabs.RemoveAt(idx);
+            if (wasActive)
+            {
+                var nextIdx = Math.Clamp(idx, 0, Tabs.Count - 1);
+                var nextTab = Tabs[nextIdx];
+                var snap = await _backend.SwitchTabAsync(nextIdx, nextTab.DriveAddr, "tab-close-focus", ct);
+                nextTab.ApplySnapshot(snap);
+                SetActiveTabVisual(nextTab);
+                RefreshViewport();
+                RefreshTelemetry();
+            }
+            NotifyTabChrome();
+        }
+        catch (Exception ex)
+        {
+            ShowError("Close Tab Failed", ex.Message);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    public async Task GoBackAsync(CancellationToken ct = default)
+    {
+        if (ActiveTab is null || !ActiveTab.CanGoBack) return;
+        ActiveTab.HistoryIndex--;
+        var target = ActiveTab.History[ActiveTab.HistoryIndex];
+        await NavigateHistoryEntryAsync(target, "history-back", ct);
+    }
+
+    public async Task GoForwardAsync(CancellationToken ct = default)
+    {
+        if (ActiveTab is null || !ActiveTab.CanGoForward) return;
+        ActiveTab.HistoryIndex++;
+        var target = ActiveTab.History[ActiveTab.HistoryIndex];
+        await NavigateHistoryEntryAsync(target, "history-forward", ct);
+    }
+
+    private async Task NavigateHistoryEntryAsync(string addr, string ev, CancellationToken ct)
+    {
+        BannerText = string.Empty;
+        IsBusy = true;
+        try
+        {
+            var snap = await _backend.OpenDriveAsync(addr, ev, ct);
+            UpdateCurrentOrUpsertTab(snap, recordHistory: false);
+        }
+        catch (Exception ex)
+        {
+            ShowError("History Navigation Error", ex.Message);
         }
         finally
         {
@@ -511,21 +747,56 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
         await NavigateAsync(ActiveTab.DriveAddr, eventPayload, ct);
     }
 
+    private void SetActiveTabVisual(BrowserTabViewModel tab)
+    {
+        foreach (var t in Tabs)
+            t.IsActive = ReferenceEquals(t, tab);
+        _activeTab = tab;
+        OnPropertyChanged(nameof(ActiveTab));
+        AddressBarText = tab.DriveAddr;
+        SourceAlnText = tab.AppAln;
+        OnPropertyChanged(nameof(CanGoBack));
+        OnPropertyChanged(nameof(CanGoForward));
+    }
+
+    private void NotifyTabChrome()
+    {
+        OnPropertyChanged(nameof(TabSlotSummary));
+        OnPropertyChanged(nameof(CanAddTab));
+        OnPropertyChanged(nameof(CanGoBack));
+        OnPropertyChanged(nameof(CanGoForward));
+    }
+
+    private void UpdateCurrentOrUpsertTab(TabSnapshotPayload snap, bool recordHistory)
+    {
+        var tab = _activeTab ?? Tabs.FirstOrDefault(t => string.Equals(t.DriveAddr, snap.DriveAddr, StringComparison.Ordinal));
+        if (tab is null)
+        {
+            tab = new BrowserTabViewModel { TabId = _nextTabId++, DriveAddr = snap.DriveAddr };
+            Tabs.Add(tab);
+        }
+        tab.ApplySnapshot(snap);
+        if (recordHistory) tab.RecordHistory(snap.DriveAddr);
+        SetActiveTabVisual(tab);
+        RefreshViewport();
+        RefreshTelemetry();
+        NotifyTabChrome();
+    }
+
     private void UpsertAndActivateTab(TabSnapshotPayload snap)
     {
         var tab = Tabs.FirstOrDefault(t => string.Equals(t.DriveAddr, snap.DriveAddr, StringComparison.Ordinal));
         if (tab is null)
         {
-            tab = new BrowserTabViewModel { DriveAddr = snap.DriveAddr };
+            tab = new BrowserTabViewModel { TabId = _nextTabId++, DriveAddr = snap.DriveAddr };
             Tabs.Add(tab);
         }
         tab.ApplySnapshot(snap);
-        _activeTab = tab;
-        OnPropertyChanged(nameof(ActiveTab));
-        AddressBarText = tab.DriveAddr;
-        SourceAlnText = tab.AppAln;
+        tab.RecordHistory(snap.DriveAddr);
+        SetActiveTabVisual(tab);
         RefreshViewport();
         RefreshTelemetry();
+        NotifyTabChrome();
     }
 
     public void RefreshViewport()
@@ -558,9 +829,9 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     private void RefreshTelemetry()
     {
         if (ActiveTab is null) return;
-        TelemetryText = $"wasm={ActiveTab.WasmBytes:N0} B | compile={ActiveTab.CompileMs} ms | fuel={ActiveTab.FuelUsed:N0} | gen={ActiveTab.Gen} | 0 Host Imports";
+        TelemetryText = $"SLOT S{ActiveTab.SlotIdx} (g{ActiveTab.SlotGen}) | wasm={ActiveTab.WasmBytes:N0} B | compile={ActiveTab.CompileMs} ms | fuel={ActiveTab.FuelUsed:N0} | drive_gen={ActiveTab.Gen} | 0 IMPORTS";
         var rootShort = ActiveTab.ContentRoot.Length >= 16 ? ActiveTab.ContentRoot[..16] : ActiveTab.ContentRoot;
-        FooterFingerprint = $"SHA-256: {rootShort}.. | CAPS: ui_patch_aml · drive_kv_rw · i2p_msg | Clearnet: DENIED";
+        FooterFingerprint = $"SHA256:{rootShort}.. | CAPS:ui_patch+kv+i2p | CLEARNET:DENIED";
     }
 
     private void ShowError(string title, string detail)

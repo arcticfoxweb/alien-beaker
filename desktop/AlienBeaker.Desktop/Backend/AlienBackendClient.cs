@@ -374,6 +374,37 @@ public sealed class AlienBackendClient : IAsyncDisposable, IDisposable
         return DeserializeResult<TabSnapshotPayload>(resp);
     }
 
+    public async Task<TabSnapshotPayload> NewTabAsync(string driveAddr = "", string title = "New Tab", string eventInput = "tab-new", CancellationToken ct = default)
+    {
+        var resp = await CallAsync("desktop/new_tab", new
+        {
+            drive_addr = driveAddr,
+            title,
+            event_input = eventInput,
+        }, ct).ConfigureAwait(false);
+        return DeserializeResult<TabSnapshotPayload>(resp);
+    }
+
+    public async Task<TabSnapshotPayload> SwitchTabAsync(int tabIdx, string driveAddr, string eventInput = "tab-switch", CancellationToken ct = default)
+    {
+        var resp = await CallAsync("desktop/switch_tab", new
+        {
+            tab_idx = tabIdx,
+            drive_addr = driveAddr,
+            event_input = eventInput,
+        }, ct).ConfigureAwait(false);
+        return DeserializeResult<TabSnapshotPayload>(resp);
+    }
+
+    public async Task<CloseTabPayload> CloseTabAsync(int tabIdx, CancellationToken ct = default)
+    {
+        var resp = await CallAsync("desktop/close_tab", new
+        {
+            tab_idx = tabIdx,
+        }, ct).ConfigureAwait(false);
+        return DeserializeResult<CloseTabPayload>(resp);
+    }
+
     private T DeserializeResult<T>(BackendRpcResponse resp)
     {
         if (!resp.Ok || resp.Result is null)
@@ -515,6 +546,21 @@ public sealed class TabSnapshotPayload
     [JsonPropertyName("lora_addr")] public string LoraAddr { get; set; } = string.Empty;
     [JsonPropertyName("stage")] public string Stage { get; set; } = string.Empty;
     [JsonPropertyName("diagnostics")] public string Diagnostics { get; set; } = string.Empty;
+    [JsonPropertyName("shell_tab_id")] public int ShellTabId { get; set; }
+    [JsonPropertyName("shell_slot_idx")] public int ShellSlotIdx { get; set; }
+    [JsonPropertyName("shell_slot_gen")] public int ShellSlotGen { get; set; }
+    [JsonPropertyName("shell_tab_count")] public int ShellTabCount { get; set; }
+    [JsonPropertyName("shell_active_idx")] public int ShellActiveIdx { get; set; }
+    [JsonPropertyName("shell_nav_token")] public int ShellNavToken { get; set; }
+}
+
+public sealed class CloseTabPayload
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("shell_tab_count")] public int ShellTabCount { get; set; }
+    [JsonPropertyName("shell_active_idx")] public int ShellActiveIdx { get; set; }
+    [JsonPropertyName("shell_slot_idx")] public int ShellSlotIdx { get; set; }
+    [JsonPropertyName("shell_slot_gen")] public int ShellSlotGen { get; set; }
 }
 
 public sealed class SynthesizePromptPayload

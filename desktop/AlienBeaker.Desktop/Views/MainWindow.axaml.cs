@@ -21,8 +21,32 @@ public partial class MainWindow : Window
 
     private async void OnTabClick(object? sender, RoutedEventArgs e)
     {
-        if (Vm is null || sender is not Button { Tag: string addr }) return;
-        await Vm.NavigateAsync(addr, "tab-switch");
+        if (Vm is null || sender is not Button { Tag: int tabId }) return;
+        await Vm.SwitchTabByIdAsync(tabId);
+    }
+
+    private async void OnCloseTabClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is null || sender is not Button { Tag: int tabId }) return;
+        await Vm.CloseTabByIdAsync(tabId);
+    }
+
+    private async void OnNewTabClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is null) return;
+        await Vm.NewTabAsync();
+    }
+
+    private async void OnBackClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is null) return;
+        await Vm.GoBackAsync();
+    }
+
+    private async void OnForwardClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is null) return;
+        await Vm.GoForwardAsync();
     }
 
     private async void OnReloadClick(object? sender, RoutedEventArgs e)

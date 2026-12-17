@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SIGN_KEY="${ALIEN_RELEASE_KEY:-$HOME/.config/alien-beaker/release_ed25519}"
-VERSION="${ALIEN_RELEASE_VERSION:-0.2.2}"
+VERSION="${ALIEN_RELEASE_VERSION:-0.2.3}"
 OUT_DIR="$ROOT/build/release"
 WINLINK="$ROOT/vendor/winlink"
 LLD_LINK="$WINLINK/usr/bin/lld-link-18"
@@ -171,10 +171,16 @@ fork_addr = r4["result"]["drive_addr"]
 r5 = rpc(5, "desktop/synthesize_prompt", {"drive_addr": fork_addr, "prompt": "dark encrypted i2p chat"})
 assert r5["result"]["ok"] is True and r5["result"]["used_lora"] is True
 r6 = rpc(6, "desktop/apply_compiled_wasm", {
-    "drive_addr": fork_addr, "new_version": "0.2.2", "new_aln": aln_src,
+    "drive_addr": fork_addr, "new_version": "0.2.3", "new_aln": aln_src,
     "wasm_b64": wasm_b64, "compile_ms": 12, "event_input": "win64-apply-smoke"
 })
 assert r6["result"]["ok"] is True and r6["result"]["gen"] == 2 and r6["result"]["png_b64"].startswith("iVBOR")
+r7 = rpc(7, "desktop/new_tab", {"drive_addr": seed_addr, "title": "WinTab2", "event_input": "win64-newtab"})
+assert r7["result"]["ok"] is True and r7["result"]["shell_tab_count"] >= 2
+r8 = rpc(8, "desktop/switch_tab", {"tab_idx": 0, "drive_addr": seed_addr, "event_input": "win64-swtab"})
+assert r8["result"]["ok"] is True and r8["result"]["shell_slot_idx"] == 0
+r9 = rpc(9, "desktop/close_tab", {"tab_idx": 1})
+assert r9["result"]["ok"] is True
 proc.stdin.close()
 assert proc.wait(timeout=10) == 0
 

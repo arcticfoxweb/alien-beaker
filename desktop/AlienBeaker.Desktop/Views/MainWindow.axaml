@@ -99,9 +99,9 @@
           </Grid>
         </Border>
 
-        <!-- ROW 1: TACTICAL NAVIGATION BAR (BACK / FWD / RELOAD / OMNIBOX / GO / CLONE / VIEW / MOBILE / AI) -->
+        <!-- ROW 1: TACTICAL NAVIGATION BAR (BACK / FWD / RELOAD / OMNIBOX / GO / CLONE / VIEW / EXPORT / MOBILE / AI) -->
         <Border Background="#0c1014" Padding="8,6">
-          <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto">
+          <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,Auto">
             <Button Grid.Column="0" x:Name="BackButton" Click="OnBackClick" IsEnabled="{Binding CanGoBack}"
                     Background="#131920" Foreground="#c5d0da" BorderBrush="#263038" BorderThickness="1"
                     CornerRadius="0" Padding="9,6" Margin="0,0,3,0" ToolTip.Tip="Back">
@@ -152,7 +152,14 @@
               <TextBlock Text="{Binding RenderModeButtonLabel}" FontFamily="Monospace" FontSize="11" FontWeight="SemiBold" />
             </Button>
 
-            <Button Grid.Column="8" x:Name="PairMobileButton" Click="OnTogglePairModalClick"
+            <Button Grid.Column="8" x:Name="ExportMobileButton" Click="OnToggleExportModalClick"
+                    Background="#131920" Foreground="#56c77e" BorderBrush="#2f7a4b" BorderThickness="1"
+                    CornerRadius="0" Padding="10,6" Margin="4,0,0,0"
+                    ToolTip.Tip="1-click export this Alien app to standalone native Android (Jetpack Compose) and iOS (Swift 6 SwiftUI) via AlienTouch Wave-3">
+              <TextBlock Text="EXPORT APP" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
+            </Button>
+
+            <Button Grid.Column="9" x:Name="PairMobileButton" Click="OnTogglePairModalClick"
                     Background="{Binding PairMobileButtonBg}" Foreground="{Binding PairMobileButtonFg}"
                     BorderBrush="{Binding PairMobileButtonBorder}" BorderThickness="1"
                     CornerRadius="0" Padding="10,6" Margin="4,0,0,0"
@@ -160,7 +167,7 @@
               <TextBlock Text="{Binding PairMobileButtonLabel}" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
             </Button>
 
-            <Button Grid.Column="9" x:Name="DrawerToggleButton" Click="OnToggleDrawerClick"
+            <Button Grid.Column="10" x:Name="DrawerToggleButton" Click="OnToggleDrawerClick"
                     Background="#131920" Foreground="#f0b849" BorderBrush="#3a4854" BorderThickness="1"
                     CornerRadius="0" Padding="10,6" Margin="4,0,0,0"
                     ToolTip.Tip="Show or hide the AI Builder, Code editor, and external AI panel">
@@ -303,6 +310,112 @@
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
+        </Border>
+
+        <!-- NATIVE MOBILE EXPORT MODAL (ALIENTOUCH WAVE-3: COMPOSE + SWIFTUI) -->
+        <Border IsVisible="{Binding IsExportModalOpen}" Background="#D806080B" Padding="24">
+          <Border MaxWidth="560" VerticalAlignment="Center" HorizontalAlignment="Center"
+                  Background="#0d1117" BorderBrush="#2f7a4b" BorderThickness="2" CornerRadius="0" Padding="18">
+            <ScrollViewer MaxHeight="620" VerticalScrollBarVisibility="Auto">
+              <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Grid.Column="0" Spacing="2">
+                    <TextBlock Text="EXPORT NATIVE MOBILE APP (ALIENTOUCH WAVE-3)" FontFamily="Monospace" FontSize="13" FontWeight="Bold" Foreground="#56c77e" />
+                    <TextBlock Text="Compile this Alien app straight into standalone zero-runtime Android (Jetpack Compose) and iOS (Swift 6 SwiftUI) projects."
+                               FontFamily="Monospace" FontSize="10" Foreground="#8a9aa8" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <Button Grid.Column="1" Click="OnCloseExportModalClick" Background="#141a21" Foreground="#c5d0da"
+                          BorderBrush="#2e3944" BorderThickness="1" CornerRadius="0" Padding="10,5" VerticalAlignment="Top">
+                    <TextBlock Text="CLOSE" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                  </Button>
+                </Grid>
+
+                <!-- Target Selector -->
+                <StackPanel Spacing="4">
+                  <TextBlock Text="TARGET PLATFORM" FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#8092a3" />
+                  <Grid ColumnDefinitions="*,*,*">
+                    <Button Grid.Column="0" Click="OnSelectExportBoth" Background="{Binding ExportTargetBothBg}"
+                            Foreground="#f0b849" BorderBrush="#3a4854" BorderThickness="1" CornerRadius="0"
+                            Padding="8,6" Margin="0,0,4,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                      <TextBlock Text="ANDROID + iOS" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                    </Button>
+                    <Button Grid.Column="1" Click="OnSelectExportAndroid" Background="{Binding ExportTargetAndroidBg}"
+                            Foreground="#56c77e" BorderBrush="#3a4854" BorderThickness="1" CornerRadius="0"
+                            Padding="8,6" Margin="0,0,4,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                      <TextBlock Text="ANDROID (COMPOSE)" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                    </Button>
+                    <Button Grid.Column="2" Click="OnSelectExportIos" Background="{Binding ExportTargetIosBg}"
+                            Foreground="#d8e0e7" BorderBrush="#3a4854" BorderThickness="1" CornerRadius="0"
+                            Padding="8,6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                      <TextBlock Text="iOS (SWIFTUI)" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                    </Button>
+                  </Grid>
+                </StackPanel>
+
+                <!-- Mode Selector + App Metadata -->
+                <Grid ColumnDefinitions="*,*">
+                  <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,6,0">
+                    <TextBlock Text="APP NAME (PASCALCASE)" FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#8092a3" />
+                    <TextBox Text="{Binding ExportAppName}" Watermark="WelcomeApp"
+                             FontFamily="Monospace" FontSize="11" Background="#07090b" Foreground="#f0b849"
+                             BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="8,6" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="4">
+                    <TextBlock Text="ANDROID PACKAGE ID" FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#8092a3" />
+                    <TextBox Text="{Binding ExportPackageName}" Watermark="io.alienbrowser.exported.app"
+                             FontFamily="Monospace" FontSize="11" Background="#07090b" Foreground="#d8e0e7"
+                             BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="8,6" />
+                  </StackPanel>
+                </Grid>
+
+                <Grid ColumnDefinitions="*,*">
+                  <Button Grid.Column="0" Click="OnSelectExportEject" Background="{Binding ExportModeEjectBg}"
+                          Foreground="#56c77e" BorderBrush="#2f7a4b" BorderThickness="1" CornerRadius="0"
+                          Padding="8,5" Margin="0,0,4,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                    <TextBlock Text="FULL PROJECT (GRADLE + XCODE)" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                  </Button>
+                  <Button Grid.Column="1" Click="OnSelectExportCodegen" Background="{Binding ExportModeCodegenBg}"
+                          Foreground="#c5d0da" BorderBrush="#3a4854" BorderThickness="1" CornerRadius="0"
+                          Padding="8,5" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                    <TextBlock Text="SOURCE FILES ONLY" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                  </Button>
+                </Grid>
+
+                <!-- Run Export Action -->
+                <Button x:Name="RunNativeExportButton" Click="OnRunNativeExportClick"
+                        Background="#0b1c12" Foreground="#56c77e" BorderBrush="#2f7a4b" BorderThickness="1"
+                        CornerRadius="0" Padding="12,10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                  <TextBlock Text="EXPORT NATIVE ANDROID &amp; iOS NOW" FontFamily="Monospace" FontSize="12" FontWeight="Bold" />
+                </Button>
+
+                <!-- Status + Output Path + Emitted File Manifest -->
+                <Border Background="#090c10" BorderBrush="#222b33" BorderThickness="1" Padding="10">
+                  <StackPanel Spacing="6">
+                    <TextBlock Text="{Binding ExportStatusText}" FontFamily="Monospace" FontSize="11"
+                               Foreground="{Binding ExportStatusFg}" TextWrapping="Wrap" />
+                    <Grid IsVisible="{Binding HasExportOutput}" ColumnDefinitions="*,Auto">
+                      <TextBox Grid.Column="0" Text="{Binding ExportOutputDir}" IsReadOnly="True"
+                               FontFamily="Monospace" FontSize="10" Background="#07090b" Foreground="#d8e0e7"
+                               BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="6,4" />
+                      <Button Grid.Column="1" Click="OnCopyExportPathClick" Background="#141a21" Foreground="#f0b849"
+                              BorderBrush="#3a4854" BorderThickness="1" CornerRadius="0" Padding="10,4" Margin="6,0,0,0">
+                        <TextBlock Text="{Binding CopyExportPathLabel}" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                      </Button>
+                    </Grid>
+                    <ScrollViewer IsVisible="{Binding HasExportOutput}" MaxHeight="180" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                      <ItemsControl ItemsSource="{Binding ExportedFileList}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate>
+                            <TextBlock Text="{Binding}" FontFamily="Monospace" FontSize="10" Foreground="#8a9aa8" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
                   </StackPanel>
                 </Border>
               </StackPanel>

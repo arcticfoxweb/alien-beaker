@@ -190,6 +190,15 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     private bool _showQuickDownloadBtn = true;
     private string _quickDownloadBtnLabel = "GET 1.5B AI";
     private bool _isPairModalOpen;
+    private bool _isExportModalOpen;
+    private string _exportTarget = "both";
+    private string _exportMode = "eject";
+    private string _exportAppName = "WelcomeApp";
+    private string _exportPackageName = "io.alienbrowser.exported.welcomeapp";
+    private string _exportStatusText = "Export any Alien app straight to zero-runtime Android (Compose) & iOS (Swift 6 SwiftUI) in <10 ms.";
+    private string _exportOutputDir = string.Empty;
+    private string _copyExportPathLabel = "COPY PATH";
+    private bool _exportSucceeded;
     private string _nostrStatusText = "Mobile Pairing OFF (Opt-In)";
     private string _pairShortCode = "---- ----";
     private string _pairUriText = string.Empty;
@@ -224,6 +233,164 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     public ObservableCollection<ChatMessageViewModel> ChatMessages { get; } = new();
     public ObservableCollection<string> DiscoveredLocalModels { get; } = new();
     public ObservableCollection<PairedDeviceRecord> PairedDevices { get; } = new();
+    public ObservableCollection<string> ExportedFileList { get; } = new();
+
+    public bool IsExportModalOpen
+    {
+        get => _isExportModalOpen;
+        set
+        {
+            if (_isExportModalOpen == value) return;
+            _isExportModalOpen = value;
+            if (value)
+            {
+                _isPairModalOpen = false;
+                OnPropertyChanged(nameof(IsPairModalOpen));
+                SyncExportDefaultsFromActiveTab();
+            }
+            OnPropertyChanged();
+        }
+    }
+
+    public string ExportAppName
+    {
+        get => _exportAppName;
+        set { _exportAppName = value ?? string.Empty; OnPropertyChanged(); }
+    }
+
+    public string ExportPackageName
+    {
+        get => _exportPackageName;
+        set { _exportPackageName = value ?? string.Empty; OnPropertyChanged(); }
+    }
+
+    public string ExportStatusText
+    {
+        get => _exportStatusText;
+        private set { _exportStatusText = value; OnPropertyChanged(); }
+    }
+
+    public string ExportOutputDir
+    {
+        get => _exportOutputDir;
+        private set { _exportOutputDir = value; OnPropertyChanged(); OnPropertyChanged(nameof(HasExportOutput)); }
+    }
+
+    public bool HasExportOutput => !string.IsNullOrWhiteSpace(_exportOutputDir);
+
+    public bool ExportSucceeded
+    {
+        get => _exportSucceeded;
+        private set { _exportSucceeded = value; OnPropertyChanged(); OnPropertyChanged(nameof(ExportStatusFg)); }
+    }
+
+    public string ExportStatusFg => _exportSucceeded ? "#56c77e" : "#f0b849";
+
+    public string CopyExportPathLabel
+    {
+        get => _copyExportPathLabel;
+        private set { _copyExportPathLabel = value; OnPropertyChanged(); }
+    }
+
+    public string ExportTargetBothBg => _exportTarget == "both" ? "#1f190b" : "#11161d";
+    public string ExportTargetAndroidBg => _exportTarget == "android" ? "#1f190b" : "#11161d";
+    public string ExportTargetIosBg => _exportTarget == "ios" ? "#1f190b" : "#11161d";
+    public string ExportModeEjectBg => _exportMode == "eject" ? "#0b1c12" : "#11161d";
+    public string ExportModeCodegenBg => _exportMode == "codegen" ? "#0b1c12" : "#11161d";
+
+    public void SelectExportTarget(string target)
+    {
+        _exportTarget = target is "android" or "ios" or "both" ? target : "both";
+        OnPropertyChanged(nameof(ExportTargetBothBg));
+        OnPropertyChanged(nameof(ExportTargetAndroidBg));
+        OnPropertyChanged(nameof(ExportTargetIosBg));
+    }
+
+    public void SelectExportMode(string mode)
+    {
+        _exportMode = mode is "eject" or "codegen" ? mode : "eject";
+        OnPropertyChanged(nameof(ExportModeEjectBg));
+        OnPropertyChanged(nameof(ExportModeCodegenBg));
+    }
+
+    public void SyncExportDefaultsFromActiveTab()
+    {
+        var name = MobileExportService.SanitizeAppName(ActiveTab?.Name ?? "AlienApp");
+        if (name.Equals("Welcome", StringComparison.OrdinalIgnoreCase)) name = "WelcomeApp";
+        ExportAppName = name;
+        ExportPackageName = MobileExportService.DefaultPackageFor(name);
+    }
+
+    public void NotifyExportPathCopied()
+    {
+        CopyExportPathLabel = "COPIED";
+        _ = Task.Delay(1800).ContinueWith(_ =>
+        {
+            if (!_disposed) Dispatcher.UIThread.Post(() => CopyExportPathLabel = "COPY PATH");
+        });
+    }
+
+    public async Task<MobileExportResult> ExportActiveAppToMobileAsync(CancellationToken ct = default)
+    {
+        var tab = ActiveTab;
+        if (tab is null || string.IsNullOrWhiteSpace(tab.Aml))
+        {
+            ExportSucceeded = false;
+            ExportStatusText = "No active Alien app loaded to export.";
+            return new MobileExportResult(false, ExportAppName, ExportPackageName, _exportTarget, _exportMode,
+                string.Empty, 0, Array.Empty<string>(), Array.Empty<string>(), string.Empty, ExportStatusText);
+        }
+
+        IsBusy = true;
+        ExportSucceeded = false;
+        ExportStatusText = $"Compiling native {_exportTarget.ToUpperInvariant()} via AlienTouch Wave-3...";
+        try
+        {
+            var isNativeTouch = !string.IsNullOrWhiteSpace(tab.AppAln) && tab.AppAln.Contains("(def view", StringComparison.Ordinal);
+            var req = new MobileExportRequest(
+                Target: _exportTarget,
+                AppName: ExportAppName,
+                PackageName: ExportPackageName,
+                Mode: _exportMode,
+                DriveAddr: tab.DriveAddr,
+                Aml: tab.Aml,
+                TouchAln: isNativeTouch ? tab.AppAln : string.Empty);
+
+            var res = await MobileExportService.ExportAsync(_backend.RepoRoot, req, ct);
+            ExportedFileList.Clear();
+            if (!res.Ok)
+            {
+                ExportSucceeded = false;
+                ExportStatusText = $"Export failed: {res.Error}";
+                return res;
+            }
+
+            foreach (var f in res.AndroidFiles) ExportedFileList.Add(f);
+            foreach (var f in res.IosFiles) ExportedFileList.Add(f);
+            ExportOutputDir = res.OutputDir;
+            ExportSucceeded = true;
+            ExportStatusText = $"Exported '{res.AppName}' in {res.CompileMs} ms · {res.AndroidFiles.Count} Android Compose + {res.IosFiles.Count} iOS SwiftUI files";
+            TelemetryText = $"AlienTouch Wave-3 Export -> {res.AndroidFiles.Count} Android + {res.IosFiles.Count} iOS files in {res.CompileMs} ms";
+            ChatMessages.Add(new ChatMessageViewModel
+            {
+                Role = "Alien AI",
+                Body = $"Exported `{tab.Name}` to native standalone mobile projects in {res.CompileMs} ms! ({res.AndroidFiles.Count} Android Jetpack Compose + {res.IosFiles.Count} iOS Swift 6 SwiftUI files)",
+                Meta = res.OutputDir,
+            });
+            return res;
+        }
+        catch (Exception ex)
+        {
+            ExportSucceeded = false;
+            ExportStatusText = $"Export error: {ex.Message}";
+            return new MobileExportResult(false, ExportAppName, ExportPackageName, _exportTarget, _exportMode,
+                string.Empty, 0, Array.Empty<string>(), Array.Empty<string>(), string.Empty, ex.Message);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
 
     public bool IsPairModalOpen
     {

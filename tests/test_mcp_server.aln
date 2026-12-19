@@ -54,7 +54,8 @@
                        (has-sub? (mcp/mcpstepres-reply r-list) "inspect_drive")
                        (has-sub? (mcp/mcpstepres-reply r-list) "fork_drive")
                        (has-sub? (mcp/mcpstepres-reply r-list) "compile_verify")
-                       (has-sub? (mcp/mcpstepres-reply r-list) "hot_reload_and_seed")))
+                       (has-sub? (mcp/mcpstepres-reply r-list) "hot_reload_and_seed")
+                       (has-sub? (mcp/mcpstepres-reply r-list) "export_mobile_native")))
          ;; 2. MCP inspect_drive -> manifest + source + cheatsheet
          (req-insp (cat "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"inspect_drive\",\"arguments\":{\"drive_addr\":\"" src-addr "\"}}}"))
          (r-insp (mcp/mcp-handle-line (mcp/mcpstepres-state r-list) req-insp 1002))
@@ -106,6 +107,6 @@
       ((not bad-ok) (fail (cat "compile_verify did not return compiler error for broken code: " bad-txt)))
       ((not hot-ok) (fail (cat "hot_reload_and_seed failed: " hot-txt)))
       (t
-       (print (cat "[PASS] AB-T5 MCP Vibe-Compiler E2E: 4 tools ready | fork=" (sub fork-addr 0 16) "..b32.i2p | "
+       (print (cat "[PASS] AB-T5 MCP Vibe-Compiler E2E: 5 tools ready | fork=" (sub fork-addr 0 16) "..b32.i2p | "
                    "broken_draft=CAUGHT | hot_reload_and_seed=" hot-txt "\n"))
        0))))

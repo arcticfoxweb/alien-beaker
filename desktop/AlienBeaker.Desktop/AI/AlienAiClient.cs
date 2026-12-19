@@ -61,9 +61,9 @@ public sealed partial class AlienAiClient : IDisposable
     public AlienAiClient()
     {
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(180) };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("AlienBrowser/0.4.0");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("AlienBrowser/0.5.0");
         _downloadHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
-        _downloadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("AlienBrowser/0.4.0");
+        _downloadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("AlienBrowser/0.5.0");
     }
 
     public static void EnsureLoopbackOnly(string rawUrl)

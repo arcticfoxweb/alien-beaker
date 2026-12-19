@@ -175,6 +175,27 @@ public sealed class HeadlessE2ETests
             }
             vm.IsPairModalOpen = false;
 
+            // 7c. Open EXPORT APP tactical overlay -> run REAL 1-click AlienTouch Wave-3 export -> capture screenshot!
+            vm.IsExportModalOpen = true;
+            var expRes = await vm.ExportActiveAppToMobileAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(expRes.Ok, $"Native mobile export failed: {expRes.Error}");
+            Assert.True(expRes.AndroidFiles.Count >= 10, $"Expected Android Gradle Compose project, got {expRes.AndroidFiles.Count}");
+            Assert.True(expRes.IosFiles.Count >= 6, $"Expected iOS Swift 6 SwiftUI project, got {expRes.IosFiles.Count}");
+            Assert.True(File.Exists(Path.Combine(expRes.OutputDir, "android", "app", "build.gradle.kts")));
+            Assert.True(File.Exists(Path.Combine(expRes.OutputDir, "ios", "Package.swift")));
+            Assert.True(File.Exists(expRes.TouchAlnPath));
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            using (var expFrame = win.CaptureRenderedFrame())
+            {
+                Assert.NotNull(expFrame);
+                var expPath = Path.Combine(root, "build", "desktop_export_mobile.png");
+                expFrame!.Save(expPath);
+                Assert.True(new FileInfo(expPath).Length > 5_000);
+            }
+            vm.IsExportModalOpen = false;
+
             // 8. Switch to Source (.aln) tab & verify broken .aln catches compiler error cleanly
             vm.SidebarTabIndex = 1;
             Assert.True(vm.IsSourceTabActive);

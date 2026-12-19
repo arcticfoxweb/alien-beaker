@@ -37,7 +37,7 @@ public sealed class RemoteHostDispatcher
                     return new RemoteRpcResponse(req.Id, true, Result: new
                     {
                         pong = true,
-                        version = "0.4.0",
+                        version = "0.5.0",
                         ai_status = _vm.AiStatusBadge,
                         i2p_status = _vm.I2pStatusText,
                     });

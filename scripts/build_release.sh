@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SIGN_KEY="${ALIEN_RELEASE_KEY:-$HOME/.config/alien-beaker/release_ed25519}"
-VERSION="${ALIEN_RELEASE_VERSION:-0.4.0}"
+VERSION="${ALIEN_RELEASE_VERSION:-0.5.0}"
 OUT_DIR="$ROOT/build/release"
 WINLINK="$ROOT/vendor/winlink"
 LLD_LINK="$WINLINK/usr/bin/lld-link-18"
@@ -44,6 +44,7 @@ mkdir -p "$STAGE_LNX/bin/llama" "$STAGE_LNX/apps/hello_drive" "$STAGE_LNX/build"
 cp "$OUT_DIR/pub-linux/AlienBeaker.Desktop" "$STAGE_LNX/AlienBrowser"
 cp build/alien-beaker-desktopd "$STAGE_LNX/alien-browser-desktopd"
 cp build/alien-beaker-mcp "$STAGE_LNX/alien-browser-mcp"
+cp build/alien-touch-export "$STAGE_LNX/alien-touch-export"
 cp vendor/alien/build/alien "$STAGE_LNX/bin/alien"
 cp vendor/alien/build/alien-compiler "$STAGE_LNX/bin/alien-compiler"
 cp -a vendor/llama-server/linux-x64/. "$STAGE_LNX/bin/llama/"
@@ -52,7 +53,7 @@ cp build/hello_drive.wasm "$STAGE_LNX/build/"
 cp docs/ALIEN_LLM_CHEATSHEET.md "$STAGE_LNX/docs/"
 cp -r skills/alien-browser "$STAGE_LNX/skills/"
 chmod +x "$STAGE_LNX/AlienBrowser" "$STAGE_LNX/alien-browser-desktopd" "$STAGE_LNX/alien-browser-mcp" \
-         "$STAGE_LNX/bin/alien" "$STAGE_LNX/bin/alien-compiler" "$STAGE_LNX/bin/llama/llama-server"
+         "$STAGE_LNX/alien-touch-export" "$STAGE_LNX/bin/alien" "$STAGE_LNX/bin/alien-compiler" "$STAGE_LNX/bin/llama/llama-server"
 
 # Smoke-test the standalone staged Linux release bundle completely outside the git tree!
 (
@@ -79,6 +80,8 @@ nice -n 10 ./vendor/alien/build/alien --target win64 --lib-dir build/lib -O1 \
   --file src/desktop_cli.aln --out-obj "$OUT_DIR/desktopd.win64.obj"
 nice -n 10 ./vendor/alien/build/alien --target win64 --lib-dir build/lib -O1 \
   --file src/mcp_cli.aln --out-obj "$OUT_DIR/mcp.win64.obj"
+nice -n 10 ./vendor/alien/build/alien --target win64 --lib-dir build/lib -O1 \
+  --file src/touch_export_cli.aln --out-obj "$OUT_DIR/touch_export.win64.obj"
 
 "$LLD_LINK" /nologo /subsystem:console /entry:_alien_win_entry /out:"$OUT_DIR/alien-browser-desktopd.exe" \
   "$OUT_DIR/win64_entry.obj" "$OUT_DIR/desktopd.win64.obj" \
@@ -88,9 +91,13 @@ nice -n 10 ./vendor/alien/build/alien --target win64 --lib-dir build/lib -O1 \
   "$OUT_DIR/win64_entry.obj" "$OUT_DIR/mcp.win64.obj" \
   "$MLIB/libkernel32.a" "$MLIB/libws2_32.a" "$MLIB/libbcrypt.a"
 
+"$LLD_LINK" /nologo /subsystem:console /entry:_alien_win_entry /stack:16777216 /out:"$OUT_DIR/alien-touch-export.exe" \
+  "$OUT_DIR/win64_entry.obj" "$OUT_DIR/touch_export.win64.obj" \
+  "$MLIB/libkernel32.a" "$MLIB/libws2_32.a" "$MLIB/libbcrypt.a"
+
 python3 scripts/build_win_wasmc.py "$OUT_DIR/alien-wasmc.exe"
 
-file "$OUT_DIR/alien-browser-desktopd.exe" "$OUT_DIR/alien-browser-mcp.exe" "$OUT_DIR/alien-wasmc.exe"
+file "$OUT_DIR/alien-browser-desktopd.exe" "$OUT_DIR/alien-browser-mcp.exe" "$OUT_DIR/alien-touch-export.exe" "$OUT_DIR/alien-wasmc.exe"
 
 echo "[4/5] Publishing Avalonia Windows x64 single-file GUI & staging zip..."
 nice -n 10 dotnet publish desktop/AlienBeaker.Desktop/AlienBeaker.Desktop.csproj \
@@ -103,6 +110,7 @@ mkdir -p "$STAGE_WIN/bin/llama" "$STAGE_WIN/shims" "$STAGE_WIN/apps/hello_drive"
 cp "$OUT_DIR/pub-win/AlienBeaker.Desktop.exe" "$STAGE_WIN/AlienBrowser.exe"
 cp "$OUT_DIR/alien-browser-desktopd.exe" "$STAGE_WIN/alien-browser-desktopd.exe"
 cp "$OUT_DIR/alien-browser-mcp.exe" "$STAGE_WIN/alien-browser-mcp.exe"
+cp "$OUT_DIR/alien-touch-export.exe" "$STAGE_WIN/alien-touch-export.exe"
 cp "$OUT_DIR/alien-wasmc.exe" "$STAGE_WIN/bin/alien-wasmc.exe"
 cp -a vendor/llama-server/win-x64/. "$STAGE_WIN/bin/llama/"
 cp apps/hello_drive/* "$STAGE_WIN/apps/hello_drive/"
@@ -186,7 +194,7 @@ assert len(compiled_wasm) > 10000 and compiled_wasm[:4] == b"\x00asm"
 wasm_b64 = base64.b64encode(compiled_wasm).decode("ascii")
 
 r6 = rpc(6, "desktop/apply_compiled_wasm", {
-    "drive_addr": fork_addr, "new_version": "0.4.0", "new_aln": gen_aln,
+    "drive_addr": fork_addr, "new_version": "0.5.0", "new_aln": gen_aln,
     "wasm_b64": wasm_b64, "compile_ms": 120, "event_input": "win64-agent-live"
 })
 assert r6["result"]["ok"] is True and r6["result"]["gen"] == 2
@@ -207,7 +215,16 @@ mcp = subprocess.run(
     input='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\r\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\r\n',
     capture_output=True, text=True, timeout=20
 )
-assert mcp.returncode == 0 and "alien-browser-mcp" in mcp.stdout and "hot_reload_and_seed" in mcp.stdout
+assert mcp.returncode == 0 and "alien-browser-mcp" in mcp.stdout and "hot_reload_and_seed" in mcp.stdout and "export_mobile_native" in mcp.stdout
+texp = subprocess.run(
+    ["podman", "run", "--rm", "-i", "-v", f"{stage}:/app:Z", "-w", "/app",
+     "localhost/alien-wine:latest", "wine64", "/app/alien-touch-export.exe"],
+    input=json.dumps({"target": "both", "app_name": "WinExportSmoke", "mode": "eject", "aml": r6["result"]["aml"]}),
+    capture_output=True, text=True, timeout=20
+)
+assert texp.returncode == 0
+texp_d = json.loads(texp.stdout)
+assert texp_d["ok"] is True and len(texp_d["android_files"]) >= 10 and len(texp_d["ios_files"]) >= 6
 # Verify bundled Win64 llama-server.exe + every runtime DLL it imports are present and valid PE32+ binaries
 llama_dir = stage / "bin" / "llama"
 for req_file in ("llama-server.exe", "llama-server-impl.dll", "llama.dll", "llama-common.dll",
@@ -270,6 +287,7 @@ if [ -x "$WIXL" ]; then
       wine64 msiexec /i Z:\\\\rel\\\\${MSI_NAME} /qn
       test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/AlienBrowser.exe\"
       test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/alien-browser-desktopd.exe\"
+      test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/alien-touch-export.exe\"
       test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/bin/alien-wasmc.exe\"
       test -f \"\$WINEPREFIX/drive_c/users/root/AppData/Local/AlienBrowser/bin/llama/llama-server.exe\"
       test -f \"\$WINEPREFIX/drive_c/users/root/Desktop/Alien Browser.lnk\"
@@ -317,6 +335,7 @@ echo "[5/5] Generating SHA256SUMS.txt & signing with Ed25519 release key..."
   cp "$ROOT/build/desktop_preview.png" "$OUT_DIR/desktop_preview.png"
   if [ -f "$ROOT/build/desktop_model_picker.png" ]; then cp "$ROOT/build/desktop_model_picker.png" "$OUT_DIR/desktop_model_picker.png"; fi
   if [ -f "$ROOT/build/desktop_pair_mobile.png" ]; then cp "$ROOT/build/desktop_pair_mobile.png" "$OUT_DIR/desktop_pair_mobile.png"; fi
+  if [ -f "$ROOT/build/desktop_export_mobile.png" ]; then cp "$ROOT/build/desktop_export_mobile.png" "$OUT_DIR/desktop_export_mobile.png"; fi
   if [ -f "$ROOT/build/desktop_real_ai_blackjack.png" ]; then cp "$ROOT/build/desktop_real_ai_blackjack.png" "$OUT_DIR/desktop_real_ai_blackjack.png"; fi
   ls -lh $TARGETS SHA256SUMS.txt SHA256SUMS.txt.sig
   cat SHA256SUMS.txt

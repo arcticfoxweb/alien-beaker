@@ -61,7 +61,7 @@ fun PairScreen(
         ) {
             Column {
                 Text("ALIEN//BROWSER MOBILE", style = Tactical.MonoTitle)
-                Text("NOSTR NIP-44 E2E COMPANION · v0.4.0", style = Tactical.MonoSmall)
+                Text("NOSTR NIP-44 E2E COMPANION · v0.5.0", style = Tactical.MonoSmall)
             }
             Box(
                 modifier = Modifier

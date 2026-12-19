@@ -15,19 +15,20 @@ curl -fsSL https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/scr
 ```
 
 **Windows (`x64` — MSI Installer or PowerShell One-Liner):**
-- **MSI Installer (Double-Click Setup Wizard, zero UAC admin prompt):** Download [`AlienBrowser-0.4.0-x64.msi`](https://github.com/arcticfoxweb/alien-browser/releases/latest) (full Welcome -> Install -> Progress -> Complete + Launch wizard; bundles native `alien-wasmc.exe` + `llama-server.exe` with 1-click built-in `Alien Coder 1.5B` fast laptop AI (`941 MB`, SHA-256 verified), custom `.gguf` loader, Ollama/LM Studio, Cloud API key, MCP, and opt-in Nostr `PAIR MOBILE`).
+- **MSI Installer (Double-Click Setup Wizard, zero UAC admin prompt):** Download [`AlienBrowser-0.5.0-x64.msi`](https://github.com/arcticfoxweb/alien-browser/releases/latest) (full Welcome -> Install -> Progress -> Complete + Launch wizard; bundles native `alien-wasmc.exe`, `alien-touch-export.exe`, and `llama-server.exe` with 1-click built-in `Alien Coder 1.5B` fast laptop AI (`941 MB`, SHA-256 verified), custom `.gguf` loader, Ollama/LM Studio, Cloud API key, 5-tool MCP, 1-click native Android/iOS export, and opt-in Nostr `PAIR MOBILE`).
 - **PowerShell (`irm`):**
 ```powershell
 irm https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/install.ps1 | iex
 ```
 
 **Android (`mobile/` — Kotlin Multiplatform + Jetpack Compose):**
-- Download signed [`AlienBrowser-0.4.0-android.apk`](https://github.com/arcticfoxweb/alien-browser/releases/latest), tap **OPEN QR SCANNER** (or type the 8-char pairing code from Desktop **PAIR MOBILE** / `AlienBrowser --server`).
+- Download signed [`AlienBrowser-0.5.0-android.apk`](https://github.com/arcticfoxweb/alien-browser/releases/latest), tap **OPEN QR SCANNER** (or type the 8-char pairing code from Desktop **PAIR MOBILE** / `AlienBrowser --server`).
 - **iOS (`mobile/iosApp/`):** SwiftUI + `AVCaptureSession` QR scanner sharing `mobile/shared/` KMP core (Apple App Store Rule 2.5.2 compliant — zero `.wasm` downloaded or executed on phone).
 
 All desktop installers verify the Ed25519 detached signature (`SHA256SUMS.txt.sig` against pinned `RELEASE_SIGNING_KEY.pub`) and SHA-256 checksum fail-closed before extracting, and automatically install the portable **Agent Skill Pack** to `~/.agents/skills/alien-browser/SKILL.md` (compatible with Claude Code, Cursor, Windsurf, Codex, and Antigravity).
 
 ## Core Design
+- **1-Click Native iOS (Swift 6 SwiftUI) & Android (Jetpack Compose) Export (`EXPORT APP` & MCP `export_mobile_native`):** Powered by **Alien `f187a491` + AlienTouch Wave-3**, click **EXPORT APP** (or call MCP tool #5 `export_mobile_native`) on *any* `.b32.i2p` app to emit standalone, zero-Alien-runtime **Android Gradle Jetpack Compose M3** and **iOS Swift 6 SwiftUI + XcodeGen** projects in `< 10 ms` — natively on both Windows and Linux with zero C compiler needed.
 - **Opt-In Nostr Mobile Pairing (`PAIR MOBILE` & `--server`):** Pair Android/iOS to your Desktop or VPS over E2E-encrypted **NIP-44 v2 + BIP-340 Schnorr** (`kind: 24133` ephemeral RPC + 5-min TTL `kind: 30078` short-code rendezvous wiped on claim). Zero port forwarding, zero clearnet to guest apps, 1-click `REVOKE` kill switch. All I2P, WASM sandboxes, and local AI stay on your host; the phone renders strictly whitelisted 12-tag native AML controls (zero WebView/JS).
 - **Real Built-In Laptop AI + 4-Mode Model Picker:** Ships bundled `llama-server` (`127.0.0.1` only) with 1-click SHA-256 verified **Alien Coder 1.5B** (`941 MB`, `26+ tok/s` CPU), custom `.gguf`, Ollama/LM Studio auto-scan, Cloud API keys, and external MCP (`alien-browser-mcp`).
 - **Forkable Landing App (`apps/hello_drive/`):** First screen explains Alien Browser, tests live zero-import WASM events, and stays read-only while cloning cleanly into your own `.b32.i2p` app on demand.

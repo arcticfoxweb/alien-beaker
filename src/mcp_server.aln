@@ -13,7 +13,7 @@
           compileverifyres-compile-ms compileverifyres-wasm-bytes compileverifyres-fuel-used
           compileverifyres-preview-aml compileverifyres-diagnostics
           mcp-state-new mcp-inspect-drive mcp-fork-drive mcp-compile-verify mcp-hot-reload-and-seed
-          mcp-handle-line mcp-stdio-loop)
+          mcp-export-mobile-native mcp-handle-line mcp-stdio-loop)
 
   (import result :as res)
   (import json :as json)
@@ -223,6 +223,120 @@
                                      "}")))
                        (res/Ok (make-mcpstepres st1 js))))))))))))))
 
+  (def- resolve-touch-exporter () -> str !fs-ro
+    (cond
+      ((sh/file-p "build/alien-touch-export") "build/alien-touch-export")
+      ((sh/file-p "./alien-touch-export") "./alien-touch-export")
+      ((sh/file-p "alien-touch-export.exe") "alien-touch-export.exe")
+      ((sh/file-p "build/alien-touch-export.exe") "build/alien-touch-export.exe")
+      (t "")))
+
+  (def- safe-rel-path? ((p str)) -> bool
+    (let ((n (len p)))
+      (and (fx> n 0) (fx<= n 512)
+           (not (fx= (byte p 0) 47))
+           (not (fx= (byte p 0) 92))
+           (fx< (string-find p ".." 0) 0)
+           (fx< (string-find p "\\" 0) 0))))
+
+  (def- dirname-slash-go ((p str) (i i64) (last-s i64)) -> str
+    (if (fx>= i (len p))
+      (if (fx> last-s 0) (sub p 0 last-s) "")
+      (dirname-slash-go p (fx+ i 1) (if (fx= (byte p i) 47) i last-s))))
+
+  (def- write-export-files-go ((base-dir str) (sub-pfx str) (items (vec any)) (i i64) (n i64) (acc (list str)))
+      -> (list str) (!io !fs !exec)
+    (if (fx>= i n)
+      (reverse acc)
+      (let* ((it (at items i))
+             (rel (if (mapp it) (map-str-or it "path" "") ""))
+             (content (if (mapp it) (map-str-or it "content" "") "")))
+        (if (safe-rel-path? rel)
+          (let* ((full (cat base-dir "/" sub-pfx "/" rel))
+                 (dir (dirname-slash-go full 0 -1))
+                 (_mk (if (fx> (len dir) 0) (sh/mkdir-p dir) nil))
+                 (_wr (bytes-write-file content full 420)))
+            (write-export-files-go base-dir sub-pfx items (fx+ i 1) n (cons (cat sub-pfx "/" rel) acc)))
+          (write-export-files-go base-dir sub-pfx items (fx+ i 1) n acc)))))
+
+  (def- json-str-list-go ((xs (list str)) (first bool) (sb !strbuf)) -> str
+    (if (null xs)
+      (strbuf-to-str (strbuf-push-str! sb "]"))
+      (let ((q (jq (car xs))))
+        (if first
+          (json-str-list-go (cdr xs) nil (strbuf-push-str! sb q))
+          (json-str-list-go (cdr xs) nil (strbuf-push-str! (strbuf-push-str! sb ",") q))))))
+
+  ;; Tool 5: export_mobile_native(drive_addr, target, app_name, package, mode)
+  ;; Exports any .b32.i2p app (AML or native AlienTouch .aln) directly to zero-runtime
+  ;; Android (Kotlin + Jetpack Compose M3) & iOS (Swift 6 + SwiftUI) projects via AlienTouch Wave-3!
+  (def mcp-export-mobile-native ((st McpState) (drive-addr str) (target str) (app-name str)
+                                 (pkg str) (mode str)) -> (res/Result str str) (!io !fs !fs-ro !exec)
+    (let ((exporter (resolve-touch-exporter)))
+      (if (fx<= (len exporter) 0)
+        (res/Err "ERR_EXPORTER_MISSING: alien-touch-export binary not found (run `make touch-export-bin`)")
+        (match (store/drive-store-get (app/beakerbrowser-store (mcpstate-browser st)) drive-addr)
+          ((res/Err e) (res/Err e))
+          ((res/Ok b)
+           (let* ((m (ds/drivebundle-manifest b))
+                  (nm (if (fx> (len app-name) 0) app-name (ds/drivemanifest-name m)))
+                  (aln (ds/drivebundle-app-aln b))
+                  (aml-raw (ds/drivebundle-ui-aml b))
+                  (aml-live (if (fx> (len aml-raw) 0)
+                              aml-raw
+                              (match (hc/host-wasm-exec-bytes (ds/drivemanifest-caps-mask m)
+                                                              (ds/drivebundle-app-wasm b)
+                                                              "render_aml" "init" 8192 (lim/browser-default-limits))
+                                ((res/Ok wr) (hc/wasmexecout-out-bytes wr))
+                                ((res/Err _) ""))))
+                  (req-js (cat "{\"target\":" (jq target)
+                               ",\"app_name\":" (jq nm)
+                               ",\"package\":" (jq pkg)
+                               ",\"mode\":" (jq mode)
+                               ",\"drive_addr\":" (jq drive-addr)
+                               ",\"aml\":" (jq aml-live)
+                               ",\"touch_aln\":" (jq (if (fx>= (string-find aln "(def view" 0) 0) aln ""))
+                               "}"))
+                  (tr (sh/exec-timed (list exporter) req-js))
+                  (rc (at tr 0))
+                  (out-s (at tr 1))
+                  (err-s (at tr 2)))
+             (if (not (fx= rc 0))
+               (res/Err (cat "ERR_EXPORT_EXEC: " err-s))
+               (let ((pr (json/parse out-s)))
+                 (if (not (and (car pr) (mapp (cdr pr))))
+                   (res/Err "ERR_EXPORT_JSON: malformed response from alien-touch-export")
+                   (let* ((obj (cdr pr))
+                          (okv (get obj "ok")))
+                     (if (not (equal okv (json/json-true)))
+                       (res/Err (map-str-or obj "error" "ERR_EXPORT_FAILED"))
+                       (let* ((final-name (map-str-or obj "app_name" nm))
+                              (final-pkg (map-str-or obj "package" pkg))
+                              (out-dir (cat "build/exports/" final-name))
+                              (_mk (sh/mkdir-p out-dir))
+                              (touch-aln (map-str-or obj "touch_aln" ""))
+                              (_wt (if (fx> (len touch-aln) 0)
+                                     (bytes-write-file touch-aln (cat out-dir "/" final-name ".touch.aln") 420)
+                                     nil))
+                              (and-v (let ((v (get obj "android_files"))) (if (vecp v) v (vec))))
+                              (ios-v (let ((v (get obj "ios_files"))) (if (vecp v) v (vec))))
+                              (and-w (write-export-files-go out-dir "android" and-v 0 (len and-v) nil))
+                              (ios-w (write-export-files-go out-dir "ios" ios-v 0 (len ios-v) nil))
+                              (all-w (append and-w ios-w))
+                              (cms (at tr 3)))
+                         (res/Ok
+                           (cat "{\"ok\":true"
+                                ",\"app_name\":" (jq final-name)
+                                ",\"package\":" (jq final-pkg)
+                                ",\"target\":" (jq target)
+                                ",\"mode\":" (jq mode)
+                                ",\"out_dir\":" (jq out-dir)
+                                ",\"compile_ms\":" (str cms)
+                                ",\"android_file_count\":" (str (len and-w))
+                                ",\"ios_file_count\":" (str (len ios-w))
+                                ",\"files\":" (json-str-list-go all-w t (strbuf-push-str! (strbuf-new 256) "["))
+                                "}"))))))))))))))
+
   ;; --- MCP JSON-RPC 2.0 Router (`initialize`, `tools/list`, `tools/call`) ---
 
   (def- wrap-mcp-text-result ((id any) (text-json str) (is-err bool)) -> str
@@ -258,8 +372,17 @@
                                                          "new_aln" (map "type" "string")
                                                          "new_aml" (map "type" "string")
                                                          "event_input" (map "type" "string"))
-                                       "required" (vec "drive_addr" "new_aln")))))
-      (map "tools" (vec t1 t2 t3 t4))))
+                                       "required" (vec "drive_addr" "new_aln"))))
+           (t5 (map "name" "export_mobile_native"
+                    "description" "Export any .b32.i2p Alien app directly to standalone zero-runtime Android (Kotlin Jetpack Compose M3) and/or iOS (Swift 6 SwiftUI) projects via AlienTouch Wave-3"
+                    "inputSchema" (map "type" "object"
+                                       "properties" (map "drive_addr" (map "type" "string")
+                                                         "target" (map "type" "string" "description" "android | ios | both (default both)")
+                                                         "app_name" (map "type" "string")
+                                                         "package" (map "type" "string")
+                                                         "mode" (map "type" "string" "description" "eject (full Gradle+Xcode) | codegen (source only)"))
+                                       "required" (vec "drive_addr")))))
+      (map "tools" (vec t1 t2 t3 t4 t5))))
 
   (def- dispatch-tool-call ((st McpState) (id any) (tname str) (args (map str any)) (ts i64))
       -> McpStepRes (!io !fs !exec)
@@ -299,6 +422,15 @@
          (match (mcp-hot-reload-and-seed st addr ver aln aml ev ts)
            ((res/Ok sr) (make-mcpstepres (mcpstepres-state sr) (wrap-mcp-text-result id (mcpstepres-reply sr) nil)))
            ((res/Err e) (make-mcpstepres st (wrap-mcp-text-result id (cat "{\"ok\":false,\"error\":" (jq e) "}") t))))))
+      ((equal tname "export_mobile_native")
+       (let ((addr (map-str-or args "drive_addr" ""))
+             (tgt (map-str-or args "target" "both"))
+             (nm (map-str-or args "app_name" ""))
+             (pkg (map-str-or args "package" ""))
+             (md (map-str-or args "mode" "eject")))
+         (match (mcp-export-mobile-native st addr tgt nm pkg md)
+           ((res/Ok js) (make-mcpstepres st (wrap-mcp-text-result id js nil)))
+           ((res/Err e) (make-mcpstepres st (wrap-mcp-text-result id (cat "{\"ok\":false,\"error\":" (jq e) "}") t))))))
       (t
        (make-mcpstepres st (rpc/encode-error id (rpc/err-method-not-found) (cat "unknown MCP tool: " tname))))))
 
@@ -326,7 +458,7 @@
                  ((equal meth "initialize")
                   (let ((init-res (map "protocolVersion" "2024-11-05"
                                        "capabilities" (map "tools" (map))
-                                       "serverInfo" (map "name" "alien-browser-mcp" "version" "0.4.0"))))
+                                       "serverInfo" (map "name" "alien-browser-mcp" "version" "0.5.0"))))
                     (make-mcpstepres st (rpc/encode-result id init-res))))
                  ((equal meth "tools/list")
                   (make-mcpstepres st (rpc/encode-result id (tools-list-obj))))

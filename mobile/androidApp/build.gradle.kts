@@ -14,8 +14,8 @@ android {
         applicationId = "io.alienbrowser.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 400
-        versionName = "0.4.0"
+        versionCode = 500
+        versionName = "0.5.0"
     }
 
     val keystorePath = System.getenv("ALIEN_ANDROID_KEYSTORE")

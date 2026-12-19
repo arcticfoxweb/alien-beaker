@@ -218,4 +218,34 @@ public partial class MainWindow : Window
         if (Vm is null || sender is not Button { Tag: string pubKey }) return;
         await Vm.RevokePairedDeviceAsync(pubKey);
     }
+
+    private void OnToggleExportModalClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.IsExportModalOpen = !Vm.IsExportModalOpen;
+    }
+
+    private void OnCloseExportModalClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.IsExportModalOpen = false;
+    }
+
+    private void OnSelectExportBoth(object? sender, RoutedEventArgs e) => Vm?.SelectExportTarget("both");
+    private void OnSelectExportAndroid(object? sender, RoutedEventArgs e) => Vm?.SelectExportTarget("android");
+    private void OnSelectExportIos(object? sender, RoutedEventArgs e) => Vm?.SelectExportTarget("ios");
+    private void OnSelectExportEject(object? sender, RoutedEventArgs e) => Vm?.SelectExportMode("eject");
+    private void OnSelectExportCodegen(object? sender, RoutedEventArgs e) => Vm?.SelectExportMode("codegen");
+
+    private async void OnRunNativeExportClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) await Vm.ExportActiveAppToMobileAsync();
+    }
+
+    private async void OnCopyExportPathClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is null || string.IsNullOrWhiteSpace(Vm.ExportOutputDir)) return;
+        var cb = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (cb is not null)
+            await cb.SetTextAsync(Vm.ExportOutputDir);
+        Vm.NotifyExportPathCopied();
+    }
 }

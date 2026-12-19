@@ -32,11 +32,12 @@ Configure your agent client (`Claude Desktop`, `Cursor`, `Windsurf`, `Claude Cod
 }
 ```
 
-Always follow this 4-step loop:
+Always follow this 5-tool loop:
 1. **`inspect_drive(drive_addr)`** — Read the drive's manifest, existing `app.aln`, `ui.aml`, and built-in cheatsheet.
 2. **`fork_drive(src_addr, new_name, key_seed)`** — If the target drive is read-only (or you want a clean branch), fork it into a writable local `.b32.i2p` drive first.
-3. **`compile_verify(new_aln, event_input)`** — Compiles in `~100 ms` with `--target wasm32-web -O1 --wasm-embedded --strict-types`, verifies 0 imports, and runs `render_aml(event_input)` in the fuel-metered sandbox. If it returns `ok: false`, read `diagnostics` and fix immediately.
+3. **`compile_verify(new_aln, event_input)`** — Compiles in `~80 ms` with `--target wasm32-web -O1 --wasm-embedded --strict-types`, verifies 0 imports, and runs `render_aml(event_input)` in the fuel-metered sandbox. If it returns `ok: false`, read `diagnostics` and fix immediately.
 4. **`hot_reload_and_seed(drive_addr, new_version, new_aln, event_input)`** — Compiles, verifies, writes crash-atomic dual-slot `AOSOPFS1` to `build/drives/<drive_addr>/`, and triggers **automatic live hot-reload** in the open Alien Browser window!
+5. **`export_mobile_native(drive_addr, target, app_name, package, mode)`** — Exports any `.b32.i2p` app (or native AlienTouch `(def view ...)` source) in `<15 ms` directly to standalone, zero-Alien-runtime **Android (Kotlin + Jetpack Compose M3)** and/or **iOS (Swift 6 + SwiftUI)** Gradle + Xcode projects under `build/exports/<AppName>/`!
 
 ---
 

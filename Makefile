@@ -4,7 +4,7 @@ ALIEN_BIN := $(ALIEN_DIR)/build/alien
 ALIEN_RUN := $(ALIEN_DIR)/build/alien-run
 ALIEN_LIB := $(ALIEN_DIR)/lib
 
-.PHONY: bootstrap bootstrap-i2pd lib-overlay verify mcp-bin desktop-daemon desktop-build desktop-test desktop-run test test-live-i2pd clean
+.PHONY: bootstrap bootstrap-i2pd lib-overlay verify mcp-bin touch-export-bin desktop-daemon desktop-build desktop-test desktop-run test test-live-i2pd clean
 
 bootstrap:
 	@set -euo pipefail; \
@@ -44,7 +44,10 @@ verify:
 mcp-bin: verify lib-overlay
 	$(ALIEN_BIN) --lib-dir build/lib -O1 --file src/mcp_cli.aln --bin build/alien-beaker-mcp
 
-desktop-daemon: verify lib-overlay
+touch-export-bin: lib-overlay
+	$(ALIEN_BIN) --lib-dir build/lib -O1 --file src/touch_export_cli.aln --bin build/alien-touch-export
+
+desktop-daemon: verify lib-overlay touch-export-bin
 	$(ALIEN_BIN) --lib-dir build/lib -O1 --file src/desktop_cli.aln --bin build/alien-beaker-desktopd
 
 desktop-build: desktop-daemon

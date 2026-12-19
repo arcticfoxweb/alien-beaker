@@ -47,6 +47,7 @@
         <File Id="FileAlienBrowserExe" Source="$(var.StageDir)/AlienBrowser.exe" />
         <File Id="FileDesktopdExe" Source="$(var.StageDir)/alien-browser-desktopd.exe" />
         <File Id="FileMcpExe" Source="$(var.StageDir)/alien-browser-mcp.exe" />
+        <File Id="FileTouchExportExe" Source="$(var.StageDir)/alien-touch-export.exe" />
         <RemoveFolder Id="RemInstallDir" On="uninstall" />
       </Component>
     </DirectoryRef>

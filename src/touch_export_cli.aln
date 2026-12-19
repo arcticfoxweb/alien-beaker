@@ -1,0 +1,410 @@
+;;; src/touch_export_cli.aln -- Pure-Alien Native Mobile Exporter (AlienTouch Wave-3)
+;;; Converts any Alien Browser AML 1 app (or native AlienTouch .aln source) directly into
+;;; standalone, zero-Alien-runtime Android (Kotlin + Jetpack Compose M3) & iOS (Swift 6 + SwiftUI)
+;;; projects via upstream `touch.aot_kotlin`, `touch.aot_swift`, and `touch.native_project`.
+;;; Speaks single-shot JSON over stdin -> stdout with zero external C compiler / shell dependency
+;;; so it runs natively on both Linux x64 and Windows x64 (.exe).
+
+(import json :as json)
+(import str :as s)
+(import touch.aot_native_common :as nc)
+(import touch.aot_kotlin :as kt)
+(import touch.aot_swift :as sw)
+(import touch.aot_direct_native :as dn)
+(import touch.native_project :as np)
+
+;; --- JSON escaping helpers ---
+
+(def- jesc-go ((txt str) (i i64) (n i64) (sb !strbuf)) -> str
+  (if (fx>= i n)
+    (strbuf-to-str sb)
+    (let ((b (byte txt i)))
+      (cond
+        ((fx= b 34) (jesc-go txt (fx+ i 1) n (strbuf-push-str! sb "\\\"")))
+        ((fx= b 92) (jesc-go txt (fx+ i 1) n (strbuf-push-str! sb "\\\\")))
+        ((fx= b 10) (jesc-go txt (fx+ i 1) n (strbuf-push-str! sb "\\n")))
+        ((fx= b 13) (jesc-go txt (fx+ i 1) n (strbuf-push-str! sb "\\r")))
+        ((fx= b 9)  (jesc-go txt (fx+ i 1) n (strbuf-push-str! sb "\\t")))
+        ((fx< b 32) (jesc-go txt (fx+ i 1) n (strbuf-push-byte! sb 32)))
+        (t (jesc-go txt (fx+ i 1) n (strbuf-push-byte! sb b)))))))
+
+(def- jq ((txt str)) -> str
+  (cat "\"" (jesc-go txt 0 (len txt) (strbuf-new (len txt))) "\""))
+
+;; Escape Alien string literal safely for synthesized AlienTouch .aln source.
+(def- aln-q ((txt str)) -> str
+  (jq txt))
+
+(def- join-strs-go ((xs (list str)) (sep str) (first bool) (sb !strbuf)) -> str
+  (if (null xs)
+    (strbuf-to-str sb)
+    (if first
+      (join-strs-go (cdr xs) sep nil (strbuf-push-str! sb (car xs)))
+      (join-strs-go (cdr xs) sep nil (strbuf-push-str! (strbuf-push-str! sb sep) (car xs))))))
+
+(def- join-strs ((xs (list str)) (sep str)) -> str
+  (join-strs-go xs sep t (strbuf-new 256)))
+
+(def- map-str-or ((m (map str any)) (k str) (dflt str)) -> str
+  (let ((v (get m k)))
+    (if (and (not (null v)) (stringp v)) v dflt)))
+
+;; --- Sanitize App Name (PascalCase identifier) & Android Package ---
+
+(def- sanitize-app-go ((raw str) (i i64) (n i64) (cap-next bool) (has-ch bool) (sb !strbuf)) -> str
+  (if (fx>= i n)
+    (let ((res (strbuf-to-str sb)))
+      (if (fx<= (len res) 0) "AlienApp" res))
+    (let ((c (byte raw i)))
+      (cond
+        ((and (fx>= c 97) (fx<= c 122))
+         (let ((ch (if cap-next (fx- c 32) c)))
+           (sanitize-app-go raw (fx+ i 1) n nil t (strbuf-push-byte! sb ch))))
+        ((and (fx>= c 65) (fx<= c 90))
+         (sanitize-app-go raw (fx+ i 1) n nil t (strbuf-push-byte! sb c)))
+        ((and (fx>= c 48) (fx<= c 57))
+         (if (not has-ch)
+           (sanitize-app-go raw (fx+ i 1) n t t (strbuf-push-str! sb "App"))
+           (sanitize-app-go raw (fx+ i 1) n nil t (strbuf-push-byte! sb c))))
+        (t (sanitize-app-go raw (fx+ i 1) n t has-ch sb))))))
+
+(def- sanitize-app-name ((raw str)) -> str
+  (let* ((s1 (sanitize-app-go raw 0 (len raw) t nil (strbuf-new 32)))
+         (s2 (if (fx> (len s1) 32) (sub s1 0 32) s1)))
+    (if (fx< (len s2) 2) "AlienApp" s2)))
+
+(def- lower-alnum-go ((raw str) (i i64) (n i64) (sb !strbuf)) -> str
+  (if (fx>= i n)
+    (let ((r (strbuf-to-str sb)))
+      (if (fx<= (len r) 0) "alienapp" r))
+    (let ((c (byte raw i)))
+      (cond
+        ((and (fx>= c 65) (fx<= c 90)) (lower-alnum-go raw (fx+ i 1) n (strbuf-push-byte! sb (fx+ c 32))))
+        ((and (fx>= c 97) (fx<= c 122)) (lower-alnum-go raw (fx+ i 1) n (strbuf-push-byte! sb c)))
+        ((and (fx>= c 48) (fx<= c 57)) (lower-alnum-go raw (fx+ i 1) n (strbuf-push-byte! sb c)))
+        (t (lower-alnum-go raw (fx+ i 1) n sb))))))
+
+;; --- Strict AML 1 AST -> Interactive Tactical AlienTouch Wave-3 Synthesizer ---
+;; Parses rendered `(aml 1 (head ...) (view ...))` safely via `try-parse-lisp` and lowers
+;; every whitelisted tag (`page`, `box`, `vstack`, `hstack`, `vbox`, `hbox`, `h1`, `h2`, `h3`,
+;; `p`, `btn`, `input`) into sharp 0px matte obsidian/amber/green AlienTouch widgets.
+
+(struct SynthState
+  (next-key i64)
+  (next-btn i64)
+  (btn-cases (list str))
+  (has-input bool))
+
+(struct SynthRes
+  (code str)
+  (st SynthState))
+
+(def- is-kw-sym? ((x any)) -> bool
+  (and (symbolp x)
+       (let ((nm (str x)))
+         (and (fx> (len nm) 0) (fx= (byte nm 0) 58)))))
+
+(def- extract-text-and-children ((xs (list any)) (texts (list str)) (kids (list any)) (style str))
+  (if (null xs)
+    (vec (join-strs (reverse texts) " ") (reverse kids) style)
+    (let ((cur (car xs)))
+      (cond
+        ((is-kw-sym? cur)
+         (let* ((k (str cur))
+                (rest (cdr xs))
+                (val (if (null rest) nil (car rest)))
+                (tail (if (null rest) nil (cdr rest)))
+                (val-s (cond ((stringp val) val) ((symbolp val) (str val)) (t ""))))
+           (cond
+             ((equal k ":style") (extract-text-and-children tail texts kids val-s))
+             ((or (equal k ":placeholder") (equal k ":value"))
+              (extract-text-and-children tail (cons val-s texts) kids style))
+             (t (extract-text-and-children tail texts kids style)))))
+        ((stringp cur)
+         (extract-text-and-children (cdr xs) (cons cur texts) kids style))
+        ((pairp cur)
+         (extract-text-and-children (cdr xs) texts (cons cur kids) style))
+        (t (extract-text-and-children (cdr xs) texts kids style))))))
+
+(def- synth-children ((kids (list any)) (st SynthState) (acc (list str))) -> SynthRes
+  (if (null kids)
+    (make-synthres (cat "(vec " (join-strs (reverse acc) "\n        ") ")") st)
+    (let ((r (synth-node (car kids) st)))
+      (synth-children (cdr kids) (synthres-st r) (cons (synthres-code r) acc)))))
+
+(def- synth-node ((expr any) (st SynthState)) -> SynthRes
+  (if (not (pairp expr))
+    (make-synthres "(lbl 999 -588976897 208 400 \"\")" st)
+    (let* ((tag-sym (car expr))
+           (tag (if (symbolp tag-sym) (str tag-sym) ""))
+           (info (extract-text-and-children (cdr expr) nil nil ""))
+           (txt (at info 0))
+           (kids (at info 1))
+           (sty (at info 2))
+           (k (synthstate-next-key st))
+           (st1 (make-synthstate (fx+ k 1) (synthstate-next-btn st)
+                                 (synthstate-btn-cases st) (synthstate-has-input st))))
+      (cond
+        ((or (equal tag "page") (equal tag "vbox") (equal tag "vstack"))
+         (let ((cr (synth-children kids st1 nil)))
+           (make-synthres
+             (cat "(v-node 1 " (str k) " nil nil " (synthres-code cr) " (st-col -1 0 144 0) nil)")
+             (synthres-st cr))))
+
+        ((equal tag "box")
+         (let* ((is-green (or (s/contains sty "status") (s/contains sty "green") (s/contains sty "ok")))
+                (bg (if is-green "203232511" "303571199"))
+                (bd (if is-green "712657407" "607141119"))
+                (cr (synth-children kids st1 nil)))
+           (make-synthres
+             (cat "(v-node 1 " (str k) " (vec (make-prop 1 " bg ") (make-prop 5 0) (make-prop 6 16) (make-prop 7 " bd ")) nil "
+                  (synthres-code cr) " (st-col -1 176 96 0) nil)")
+             (synthres-st cr))))
+
+        ((or (equal tag "hbox") (equal tag "hstack"))
+         (let ((cr (synth-children kids st1 nil)))
+           (make-synthres
+             (cat "(v-node 2 " (str k) " nil nil " (synthres-code cr) " (st-row 640 0 16 112 1 0) nil)")
+             (synthres-st cr))))
+
+        ((equal tag "h1")
+         (make-synthres (cat "(lbl " (str k) " -256357889 320 700 " (aln-q txt) ")") st1))
+
+        ((equal tag "h2")
+         (make-synthres (cat "(lbl " (str k) " -256357889 224 700 " (aln-q txt) ")") st1))
+
+        ((equal tag "h3")
+         (make-synthres (cat "(lbl " (str k) " 1455914751 208 700 " (aln-q txt) ")") st1))
+
+        ((equal tag "p")
+         (make-synthres (cat "(lbl " (str k) " -588976897 208 400 " (aln-q txt) ")") st1))
+
+        ((equal tag "btn")
+         (let* ((label (if (fx> (len txt) 0) txt "Action"))
+                (bid (synthstate-next-btn st1))
+                (case-arm (cat "      (" (str bid) " (cons (make-State (str-cat \"Action: \" (str-cat "
+                               (aln-q label) " (str-cat \" (#\" (str-cat (int->str (+ n 1)) \")\")))) draft (+ n 1)) hap))"))
+                (st2 (make-synthstate (synthstate-next-key st1) (fx+ bid 1)
+                                      (cons case-arm (synthstate-btn-cases st1))
+                                      (synthstate-has-input st1))))
+           (make-synthres
+             (cat "(tac-btn " (str k) " " (aln-q label) " " (str bid) ")")
+             st2)))
+
+        ((equal tag "input")
+         (let* ((ph (if (fx> (len txt) 0) txt "Enter input..."))
+                (st2 (make-synthstate (synthstate-next-key st1) (synthstate-next-btn st1)
+                                      (synthstate-btn-cases st1) t)))
+           (make-synthres
+             (cat "(tac-input " (str k) " draft " (aln-q ph) " 900)")
+             st2)))
+
+        (t (make-synthres (cat "(lbl " (str k) " -588976897 208 400 " (aln-q txt) ")") st1))))))
+
+(def- find-aml-section ((xs (list any)) (name str))
+  (cond
+    ((null xs) nil)
+    ((and (pairp (car xs)) (symbolp (car (car xs))) (equal (str (car (car xs))) name))
+     (car xs))
+    (t (find-aml-section (cdr xs) name))))
+
+(def- find-aml-title ((head any) (dflt str)) -> str
+  (if (not (pairp head))
+    dflt
+    (let ((tsec (find-aml-section (cdr head) "title")))
+      (if (and (pairp tsec) (pairp (cdr tsec)) (stringp (car (cdr tsec))))
+        (car (cdr tsec))
+        dflt))))
+
+(def- synthesize-touch-from-aml ((aml-str str) (app-name str) (drive-addr str)) -> str
+  (let* ((pr (try-parse-lisp aml-str))
+         (forms (if (and (vecp pr) (fx>= (len pr) 2) (eq (at pr 0) 'ok)) (at pr 1) nil))
+         (parsed (if (pairp forms) (car forms) nil)))
+    (if (not (and (pairp parsed) (symbolp (car parsed)) (equal (str (car parsed)) "aml")))
+      ""
+      (let* ((sections (cdr (cdr parsed)))
+             (head (find-aml-section sections "head"))
+             (view (find-aml-section sections "view"))
+             (title (find-aml-title head app-name))
+             (root (if (and (pairp view) (pairp (cdr view))) (car (cdr view)) nil))
+             (init-st (make-synthstate 20 1 nil nil))
+             (sr (if (null root)
+                   (make-synthres "(lbl 20 -588976897 208 400 \"Alien Browser App\")" init-st)
+                   (synth-node root init-st)))
+             (st-final (synthres-st sr))
+             (btn-arms (join-strs (reverse (synthstate-btn-cases st-final)) "\n"))
+             (input-arm "      (900 (cons (make-State (str-cat \"Input: \" (ev-text ev)) (ev-text ev) n) nil))")
+             (all-arms (if (fx> (len btn-arms) 0) (cat btn-arms "\n" input-arm) input-arm))
+             (addr-badge (if (fx> (len drive-addr) 18)
+                           (cat (sub drive-addr 0 12) ".." (sub drive-addr (fx- (len drive-addr) 8) (len drive-addr)))
+                           (if (fx> (len drive-addr) 0) drive-addr "local.b32.i2p"))))
+        (cat
+          ";;; Auto-synthesized AlienTouch Wave-3 Native Mobile App (exported from Alien Browser)\n"
+          "(caps haptic)\n\n"
+          "(struct State (status str) (draft str) (clicks i64))\n\n"
+          "(def init () -> State\n"
+          "  (make-State \"Ready — native zero-runtime AlienTouch UI\" \"\" 0))\n\n"
+          "(def update ((s State) (ev Event))\n"
+          "  (let* ((status (State-status s)) (draft (State-draft s)) (n (State-clicks s))\n"
+          "         (hid (ev-handler-id ev)) (hap (vec (make-effect 4 \"light\"))))\n"
+          "    (case hid\n"
+          all-arms "\n"
+          "      (t (cons s nil)))))\n\n"
+          "(def st-col ((h i64) (p i64) (gap i64) (grow i64))\n"
+          "  (make-style -1 h 0 536870911 0 536870911 p p p p gap grow 1 (if (> grow 0) 0 -1) 3 0 255))\n\n"
+          "(def st-row ((h i64) (px i64) (py i64) (gap i64) (align i64) (just i64))\n"
+          "  (make-style -1 h 0 536870911 0 536870911 py px py px gap 0 1 -1 align just 255))\n\n"
+          "(def lbl ((k i64) (fg i64) (sz i64) (wt i64) (txt str))\n"
+          "  (v-node 4 k (vec (make-prop 2 fg) (make-prop 3 sz) (make-prop 4 wt)\n"
+          "                   (make-prop 14 6) (make-prop 100 txt))\n"
+          "          nil nil (default-style) nil))\n\n"
+          "(def tac-btn ((k i64) (txt str) (hid i64))\n"
+          "  (v-node 5 k (vec (make-prop 1 521735167) (make-prop 2 -256357889) (make-prop 3 208)\n"
+          "                   (make-prop 4 700) (make-prop 5 0) (make-prop 6 16) (make-prop 7 -644143361)\n"
+          "                   (make-prop 11 1) (make-prop 100 txt))\n"
+          "          (vec (make-bind 2 hid)) nil\n"
+          "          (make-style -1 608 0 536870911 0 536870911 64 176 64 176 0 0 1 -1 1 1 255) nil))\n\n"
+          "(def tac-input ((k i64) (val str) (ph str) (hid i64))\n"
+          "  (v-node 6 k (vec (make-prop 1 168694783) (make-prop 2 -588976897) (make-prop 3 208)\n"
+          "                   (make-prop 5 0) (make-prop 6 16) (make-prop 7 607141119)\n"
+          "                   (make-prop 11 1) (make-prop 16 1) (make-prop 100 val)\n"
+          "                   (make-prop 101 ph) (make-prop 103 ph))\n"
+          "          (vec (make-bind 4 hid)) nil\n"
+          "          (make-style -1 624 0 536870911 0 536870911 80 160 80 160 0 0 1 -1 1 0 255) nil))\n\n"
+          "(def view ((s State))\n"
+          "  (let ((status (State-status s)) (draft (State-draft s)))\n"
+          "    (v-node 1 1 (vec (make-prop 1 118033407) (make-prop 104 \"chrome:root\")) nil\n"
+          "      (vec\n"
+          "        (v-node 2 2 (vec (make-prop 1 219224063) (make-prop 6 16) (make-prop 7 -644143361)) nil\n"
+          "          (vec\n"
+          "            (v-node 1 3 nil nil\n"
+          "              (vec (lbl 4 -256357889 272 700 " (aln-q title) ")\n"
+          "                   (lbl 5 1455914751 160 600 " (aln-q (cat "ALIEN NATIVE · " addr-badge)) "))\n"
+          "              (st-col -1 0 16 1) nil))\n"
+          "          (make-style -1 896 0 536870911 0 536870911 112 208 112 208 96 0 1 -1 1 0 255) nil)\n"
+          "        (v-node 8 6 (vec (make-prop 1 118033407)) nil\n"
+          "          (vec\n"
+          "            (v-node 1 7 (vec (make-prop 1 203232511) (make-prop 5 0) (make-prop 6 16) (make-prop 7 712657407)) nil\n"
+          "              (vec (lbl 8 1455914751 176 700 \"LIVE STATE\")\n"
+          "                   (lbl 9 -588976897 192 400 status))\n"
+          "              (st-col -1 144 48 0) nil)\n"
+          "            " (synthres-code sr) ")\n"
+          "          (st-col -1 176 144 1) nil))\n"
+          "      (st-col -1 0 0 1) nil)))\n")))))
+
+;; --- Convert AlienTouch ProjectFile lists to JSON ---
+
+(def- kt-files-to-proj ((xs (list kt/KotlinFile)) (acc (list np/ProjectFile))) -> (list np/ProjectFile)
+  (if (null xs)
+    (reverse acc)
+    (let ((f (car xs)))
+      (kt-files-to-proj (cdr xs)
+                        (cons (np/make-projectfile (kt/kotlinfile-path f) (kt/kotlinfile-content f)) acc)))))
+
+(def- proj-files-to-json-go ((xs (list np/ProjectFile)) (first bool) (sb !strbuf)) -> str
+  (if (null xs)
+    (strbuf-to-str (strbuf-push-str! sb "]"))
+    (let* ((f (car xs))
+           (entry (cat "{\"path\":" (jq (np/projectfile-path f))
+                       ",\"content\":" (jq (np/projectfile-content f)) "}")))
+      (if first
+        (proj-files-to-json-go (cdr xs) nil (strbuf-push-str! sb entry))
+        (proj-files-to-json-go (cdr xs) nil (strbuf-push-str! (strbuf-push-str! sb ",") entry))))))
+
+(def- proj-files-to-json ((xs (list np/ProjectFile))) -> str
+  (proj-files-to-json-go xs t (strbuf-push-str! (strbuf-new 4096) "[")))
+
+(def- compile-android ((src-txt str) (app-name str) (pkg str) (eject-p bool) (prof i64))
+  (let* ((emit-opts (nc/make-kotlinemitopts app-name pkg t nil prof 63))
+         (res (kt/aot-compile-kotlin-src src-txt emit-opts)))
+    (match res
+      ((kt/KotlinErr code msg) (vec nil (cat "Kotlin codegen error (" (str code) "): " msg)))
+      ((kt/KotlinOk kt-files)
+       (let ((pfiles (kt-files-to-proj kt-files nil)))
+         (match (np/emit-kotlin-project app-name pkg pfiles eject-p nil t)
+           ((np/ProjErr c m) (vec nil (cat "Kotlin project manifest error (" (str c) "): " m)))
+           ((np/ProjOk files) (vec t files))))))))
+
+(def- compile-ios ((src-txt str) (app-name str) (eject-p bool) (prof i64))
+  (let* ((emit-opts (nc/make-swiftemitopts app-name t nil prof 63))
+         (direct-sw (if eject-p (dn/aot-compile-swift-direct-eject src-txt emit-opts) nil))
+         (res (if (not (null direct-sw))
+                (sw/SwiftOk direct-sw)
+                (sw/aot-compile-swift-src src-txt emit-opts))))
+    (match res
+      ((sw/SwiftErr code msg) (vec nil (cat "SwiftUI codegen error (" (str code) "): " msg)))
+      ((sw/SwiftOk swift-src)
+       (match (np/emit-swift-project-ex app-name swift-src eject-p nil t (not (null direct-sw)))
+         ((np/ProjErr c m) (vec nil (cat "SwiftUI project manifest error (" (str c) "): " m)))
+         ((np/ProjOk files) (vec t files)))))))
+
+;; Read all stdin lines cleanly into one string.
+(def- read-all-stdin ((sb !strbuf)) -> str !io
+  (let ((ln (read-line)))
+    (if (null ln)
+      (strbuf-to-str sb)
+      (read-all-stdin (strbuf-push-str! (strbuf-push-str! sb ln) "\n")))))
+
+(def- err-json ((msg str)) -> str
+  (cat "{\"ok\":false,\"error\":" (jq msg) "}"))
+
+(def- handle-request ((raw str)) -> str !io
+  (let* ((t0 (sys-time-ns))
+         (pr (json/parse raw)))
+    (if (not (and (car pr) (mapp (cdr pr))))
+      (err-json "Invalid JSON request on stdin.")
+      (let* ((parsed (cdr pr))
+             (target (map-str-or parsed "target" "both"))
+             (raw-name (map-str-or parsed "app_name" "AlienApp"))
+             (app-name (sanitize-app-name raw-name))
+             (default-pkg (cat "io.alienbrowser.exported." (lower-alnum-go app-name 0 (len app-name) (strbuf-new 24))))
+             (pkg (let ((p (map-str-or parsed "package" ""))) (if (fx> (len p) 0) p default-pkg)))
+             (mode (map-str-or parsed "mode" "eject"))
+             (eject-p (equal mode "eject"))
+             (drive-addr (map-str-or parsed "drive_addr" ""))
+             (touch-aln-in (map-str-or parsed "touch_aln" ""))
+             (aml-in (map-str-or parsed "aml" ""))
+             (touch-src
+               (cond
+                 ((and (fx> (len touch-aln-in) 0) (s/contains touch-aln-in "(def view"))
+                  touch-aln-in)
+                 ((fx> (len aml-in) 0)
+                  (synthesize-touch-from-aml aml-in app-name drive-addr))
+                 (t ""))))
+        (cond
+          ((fx<= (len touch-src) 0)
+           (err-json "Provide either a valid `(aml 1 ...)` UI payload or an AlienTouch `(def view ...)` source."))
+          ((and (not (equal target "android")) (not (equal target "ios")) (not (equal target "both")))
+           (err-json (cat "Invalid target '" target "' (expected android, ios, or both).")))
+          (t
+           (let* ((want-and (or (equal target "android") (equal target "both")))
+                  (want-ios (or (equal target "ios") (equal target "both")))
+                  (and-res (if want-and (compile-android touch-src app-name pkg eject-p 2) (vec t nil)))
+                  (ios-res (if (and want-ios (at and-res 0)) (compile-ios touch-src app-name eject-p 2) (vec t nil)))
+                  (t1 (sys-time-ns))
+                  (dt (if (> t1 t0) (/ (- t1 t0) 1000000) 0)))
+             (cond
+               ((not (at and-res 0)) (err-json (at and-res 1)))
+               ((not (at ios-res 0)) (err-json (at ios-res 1)))
+               (t
+                (let ((and-files (at and-res 1))
+                      (ios-files (at ios-res 1)))
+                  (cat "{\"ok\":true"
+                       ",\"app_name\":" (jq app-name)
+                       ",\"package\":" (jq pkg)
+                       ",\"target\":" (jq target)
+                       ",\"mode\":" (jq mode)
+                       ",\"compile_ms\":" (str dt)
+                       ",\"touch_aln\":" (jq touch-src)
+                       ",\"android_files\":" (proj-files-to-json and-files)
+                       ",\"ios_files\":" (proj-files-to-json ios-files)
+                       "}")))))))))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((raw (read-all-stdin (strbuf-new 4096)))
+         (resp (handle-request raw)))
+    (print resp)
+    0))
+
+(def main () -> i64 !io
+  (xa-cli-main))

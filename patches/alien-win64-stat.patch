@@ -1,13 +1,12 @@
 diff --git a/src/xa_air_rt_pal_win.aln b/src/xa_air_rt_pal_win.aln
-index a74d22d3..23f1bc56 100644
 --- a/src/xa_air_rt_pal_win.aln
 +++ b/src/xa_air_rt_pal_win.aln
-@@ -817,8 +817,41 @@
+@@ -642,8 +642,41 @@
      (routine "rt_pal_sys_sigaction" (($x7 sig act oldact sigsetsize)) i64 (ret -38))
      (routine "rt_pal_sys_prlimit64" (($x7 pid res newlim oldlim)) i64 (ret -38))
      (routine "rt_pal_sys_getrlimit" (($x7 res rlim)) i64 (ret -38))
 -    (routine "rt_pal_sys_statx" (($x7 dirfd path flags mask out_buf)) i64 (ret -38))
--    (routine "rt_pal_sys_fstatat" (($x7 dirfd path out_buf flags)) i64 (ret -38))))
+-    (routine "rt_pal_sys_fstatat" (($x7 dirfd path out_buf flags)) i64 (ret -38))
 +    (routine "rt_pal_sys_statx" (($x7 dirfd path flags mask out_buf))
 +      i64
 +      (let*
@@ -42,7 +41,7 @@ index a74d22d3..23f1bc56 100644
 +          (store i32 out 24 (trunc i32 (load i64 pb 8)))
 +          (store i64 out 48 (load i64 pb 0))
 +          (store i64 out 88 (sdiv (load i64 pb 16) 1000000000))
-+          (ret 0))))))
- 
- ;; Initialize library TLS and attach caller threads under the lifecycle lock.
- (def- xa-air-rt-pal-win-init-and-attach ()
++          (ret 0))))
+     (routine "rt_pal_sys_pread64" (($x7 fd buf n off)) i64 (ret -38))
+     (routine "rt_pal_sys_pwrite64" (($x7 fd buf n off)) i64 (ret -38))
+     (routine "rt_pal_sys_ftruncate" (($x7 fd sz)) i64 (ret -38))

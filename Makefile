@@ -16,7 +16,7 @@ bootstrap:
 	cd "$(ALIEN_DIR)"; \
 	cur=$$(git rev-parse HEAD); \
 	if [ "$$cur" != "$$pin" ]; then \
-		git fetch --depth 1 origin "$$pin" && git checkout "$$pin"; \
+		git checkout -- . && git fetch --depth 1 origin "$$pin" && git checkout "$$pin"; \
 	fi; \
 	if [ -f ../../patches/alien-win64-stat.patch ] && git apply --check ../../patches/alien-win64-stat.patch 2>/dev/null; then \
 		git apply ../../patches/alien-win64-stat.patch; \
@@ -28,12 +28,14 @@ bootstrap:
 		nice -n 10 gcc -O2 -std=c11 -Wall -Wextra -o "$$s0d/stage0_vm" tools/bootstrap/stage0_vm.c -lm; \
 		nice -n 10 "$$s0d/stage0_vm" --bootstrap src/xa_compiler_all.aln build/alien-compiler; \
 	fi; \
-	nice -n 10 make assemble build/alien-compiler; \
+	nice -n 10 make NO_CACHE=1 assemble build/alien-compiler; \
 	nice -n 10 make NO_CACHE=1 COMPILER=build/alien-compiler build/alien build/alien-run
 
 lib-overlay:
-	@mkdir -p build/lib
-	@if [ ! -f build/lib/result.aln ]; then cp -al $(ALIEN_LIB)/. build/lib/; fi
+	@pin=$$(tr -d '[:space:]' < ALIEN_PIN.txt); \
+	if [ ! -f build/lib/.alien_pin ] || [ "$$(cat build/lib/.alien_pin 2>/dev/null)" != "$$pin" ]; then \
+		rm -rf build/lib && mkdir -p build/lib && cp -al $(ALIEN_LIB)/. build/lib/ && printf '%s\n' "$$pin" > build/lib/.alien_pin; \
+	fi
 	@cp -f src/*.aln build/lib/
 
 verify:

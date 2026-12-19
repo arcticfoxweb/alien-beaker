@@ -79,11 +79,16 @@ Every guest app MUST export `render_aml` with exact C-ABI pointer/length signatu
 
 ## 4. Whitelisted AML 1 UI Grammar & Interactive Events
 
-Both Alien's native `BrowserShell` pixel renderer AND the Avalonia desktop native AML renderer enforce a strict whitelist:
+Both Alien's native `BrowserShell` pixel renderer, the Avalonia desktop native AML renderer, AND the Kotlin Multiplatform / SwiftUI mobile companion enforce a strict whitelist:
 - **Root:** `(aml 1 (head (title "...") (caps none) (theme (style <name> (bg #RRGGBB) (fg #RRGGBB) (pad 16px)))) (view (page :style <name> ...)))`
-- **Allowed View Tags:** `page`, `h1`, `p`, `btn`, `input`, `vbox`, `hbox`
+- **Allowed View Tags:** `page`, `box`, `vstack`, `hstack`, `vbox`, `hbox`, `h1`, `h2`, `h3`, `p`, `btn`, `input`
 - **Colors:** Strictly `#RRGGBB` or `#RGB` hex (no `rgb()`, no CSS strings).
 - **Interactive Buttons:** Clicking `(btn "Send Message")` invokes your WASM `render_aml` with `ev = "btn:Send Message"` and repaints live!
+- **Performance & Size Tips (Alien `f187a491`+):**
+  - Mark private helpers `def-` (unlocks guard elision, unboxed calls, and dead-code pruning).
+  - Use `!strbuf` instead of repeated `cat` inside loops (`O(n)` vs `O(n^2)`), and `(len m)` instead of `(len (map-keys m))`.
+  - Use `--wasm-strip --wasm-compact --wasm-no-eh` for ultra-lean standalone `.wasm` builds.
+- **Native Mobile Export (AlienTouch Wave-3):** Standalone native Alien UI apps (using `init`/`update`/`view`) can also be emitted directly to zero-runtime Kotlin Jetpack Compose (`examples/touch/emit_kotlin.aln`) or Swift 6 SwiftUI (`examples/touch/emit_swift.aln`).
 - **Compatibility Tip:** Avoid `:id` attributes on `(btn ...)` so your AML renders identically in both **Native AML** mode and **Alien Pixels (`BrowserShell`)** mode.
 
 ---

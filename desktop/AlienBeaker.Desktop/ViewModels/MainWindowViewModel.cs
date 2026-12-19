@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using AlienBeaker.Desktop.AI;
 using AlienBeaker.Desktop.Backend;
+using AlienBeaker.Desktop.Nostr;
 using AlienBeaker.Desktop.Rendering;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
@@ -140,9 +141,13 @@ public sealed class BrowserTabViewModel : INotifyPropertyChanged
 public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsyncDisposable, IDisposable
 {
     private readonly AlienBackendClient _backend;
+    private readonly bool _isHeadlessServer;
     private readonly AlienAiClient _aiClient = new();
     private readonly LocalLlamaServerHost _llamaHost;
     private readonly AiSettings _aiSettings;
+    private readonly NostrPairingConfig _nostrConfig;
+    private NostrRelayBridge? _nostrBridge;
+    private Bitmap? _pairQrBitmap;
     private readonly List<AiChatTurn> _llmHistory = new();
     private CancellationTokenSource? _downloadCts;
     private string _cheatsheetCache = string.Empty;
@@ -184,16 +189,24 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     private string _aiStatusForeground = "#f0b849";
     private bool _showQuickDownloadBtn = true;
     private string _quickDownloadBtnLabel = "GET 1.5B AI";
+    private bool _isPairModalOpen;
+    private string _nostrStatusText = "Mobile Pairing OFF (Opt-In)";
+    private string _pairShortCode = "---- ----";
+    private string _pairUriText = string.Empty;
+    private string _copyPairUriLabel = "COPY PAIR URI";
     private string _telemetryText = "Ready — sandbox locked";
     private string _bannerText = string.Empty;
     private bool _hasBanner;
     private string _footerFingerprint = "Zero trackers · Regular web blocked";
 
-    public MainWindowViewModel(AlienBackendClient backend)
+    public MainWindowViewModel(AlienBackendClient backend, bool isHeadlessServer = false)
     {
         _backend = backend;
+        _isHeadlessServer = isHeadlessServer;
         _llamaHost = new LocalLlamaServerHost(backend.RepoRoot);
         _aiSettings = AiSettings.Load();
+        _nostrConfig = NostrPairingConfig.Load();
+        SyncPairedDevicesCollection();
         LoadCheatsheet();
         RefreshAiUiState();
         ChatMessages.Add(new ChatMessageViewModel
@@ -210,6 +223,247 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     public ObservableCollection<BrowserTabViewModel> Tabs { get; } = new();
     public ObservableCollection<ChatMessageViewModel> ChatMessages { get; } = new();
     public ObservableCollection<string> DiscoveredLocalModels { get; } = new();
+    public ObservableCollection<PairedDeviceRecord> PairedDevices { get; } = new();
+
+    public bool IsPairModalOpen
+    {
+        get => _isPairModalOpen;
+        set { _isPairModalOpen = value; OnPropertyChanged(); }
+    }
+
+    public bool IsMobileBridgeRunning => _nostrBridge?.IsRunning == true;
+    public string PairMobileButtonLabel => IsMobileBridgeRunning ? $"MOBILE: ON ({PairedDevices.Count})" : "PAIR MOBILE";
+    public string PairMobileButtonBg => IsMobileBridgeRunning ? "#0b1c12" : "#131920";
+    public string PairMobileButtonFg => IsMobileBridgeRunning ? "#56c77e" : "#c5d0da";
+    public string PairMobileButtonBorder => IsMobileBridgeRunning ? "#2f7a4b" : "#263038";
+    public string ToggleMobileBridgeLabel => IsMobileBridgeRunning ? "STOP MOBILE BRIDGE" : "ENABLE & GENERATE QR";
+
+    public string NostrStatusText
+    {
+        get => _nostrStatusText;
+        private set { _nostrStatusText = value; OnPropertyChanged(); }
+    }
+
+    public string PairShortCode
+    {
+        get => _pairShortCode;
+        private set { _pairShortCode = value; OnPropertyChanged(); }
+    }
+
+    public string PairUriText
+    {
+        get => _pairUriText;
+        private set { _pairUriText = value; OnPropertyChanged(); OnPropertyChanged(nameof(HasActivePairQr)); }
+    }
+
+    public bool HasActivePairQr => !string.IsNullOrWhiteSpace(_pairUriText) && _pairQrBitmap is not null;
+
+    public Bitmap? PairQrBitmap
+    {
+        get => _pairQrBitmap;
+        private set
+        {
+            var prev = _pairQrBitmap;
+            _pairQrBitmap = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasActivePairQr));
+            prev?.Dispose();
+        }
+    }
+
+    public string CopyPairUriLabel
+    {
+        get => _copyPairUriLabel;
+        private set { _copyPairUriLabel = value; OnPropertyChanged(); }
+    }
+
+    public string NostrPrimaryRelay
+    {
+        get => _nostrConfig.PrimaryRelayUrl;
+        set { _nostrConfig.PrimaryRelayUrl = value ?? string.Empty; OnPropertyChanged(); }
+    }
+
+    public string NostrFallbackRelay
+    {
+        get => _nostrConfig.FallbackRelayUrl;
+        set { _nostrConfig.FallbackRelayUrl = value ?? string.Empty; OnPropertyChanged(); }
+    }
+
+    public string NostrHostLabel
+    {
+        get => _nostrConfig.HostLabel;
+        set { _nostrConfig.HostLabel = value ?? string.Empty; OnPropertyChanged(); }
+    }
+
+    public bool HasPairedDevices => PairedDevices.Count > 0;
+
+    public void NotifyPairUriCopied()
+    {
+        CopyPairUriLabel = "COPIED PAIR URI";
+        _ = Task.Delay(2000).ContinueWith(_ =>
+        {
+            if (!_disposed && !_isHeadlessServer)
+                Dispatcher.UIThread.Post(() => CopyPairUriLabel = "COPY PAIR URI");
+        });
+    }
+
+    public async Task ToggleMobileBridgeAsync()
+    {
+        if (IsMobileBridgeRunning)
+        {
+            await StopMobileBridgeAsync();
+            return;
+        }
+        await StartMobileBridgeAndGenerateQrAsync();
+    }
+
+    public async Task StartMobileBridgeAndGenerateQrAsync()
+    {
+        try
+        {
+            _nostrConfig.Enabled = true;
+            _nostrConfig.Save();
+
+            if (_nostrBridge is null)
+            {
+                var dispatcher = new RemoteHostDispatcher(this, useUiThread: !_isHeadlessServer);
+                _nostrBridge = new NostrRelayBridge(_nostrConfig, dispatcher.DispatchAsync);
+                _nostrBridge.StatusChanged += s =>
+                {
+                    if (_isHeadlessServer) { NostrStatusText = s; NotifyMobileUi(); }
+                    else Dispatcher.UIThread.Post(() => { NostrStatusText = s; NotifyMobileUi(); });
+                };
+                _nostrBridge.PairedDevicesChanged += () =>
+                {
+                    if (_isHeadlessServer) SyncPairedDevicesCollection();
+                    else Dispatcher.UIThread.Post(SyncPairedDevicesCollection);
+                };
+                _nostrBridge.DevicePaired += dev =>
+                {
+                    if (!_isHeadlessServer)
+                    {
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            NostrStatusText = $"Paired {dev.DeviceName} ({dev.ShortPubKey})!";
+                            ChatMessages.Add(new ChatMessageViewModel
+                            {
+                                Role = "Alien AI",
+                                Body = $"Mobile device `{dev.DeviceName}` paired over NIP-44 Nostr!",
+                                Meta = $"pubkey: {dev.ShortPubKey} · Revoke anytime in PAIR MOBILE",
+                            });
+                            NotifyMobileUi();
+                        });
+                    }
+                };
+            }
+
+            if (!_nostrBridge.IsRunning)
+                await _nostrBridge.StartAsync();
+
+            await RefreshPairingCodeAsync();
+            NotifyMobileUi();
+        }
+        catch (Exception ex)
+        {
+            NostrStatusText = $"Bridge error: {ex.Message}";
+            NotifyMobileUi();
+        }
+    }
+
+    public async Task RefreshPairingCodeAsync()
+    {
+        if (_nostrBridge is null || !_nostrBridge.IsRunning)
+        {
+            await StartMobileBridgeAndGenerateQrAsync();
+            return;
+        }
+        var session = await _nostrBridge.GeneratePairingSessionAsync(TimeSpan.FromMinutes(5));
+        PairShortCode = session.ShortCode;
+        PairUriText = session.PairUri;
+        if (!_isHeadlessServer)
+            PairQrBitmap = QrMatrixGenerator.RenderAvaloniaBitmap(session.PairUri, pixelsPerModule: 6, quietZone: 2);
+        NostrStatusText = $"Ready to pair (5m TTL) · {_nostrBridge.ConnectedRelayCount} relay(s)";
+        NotifyMobileUi();
+    }
+
+    public async Task ApplyNostrRelaysAsync()
+    {
+        if (!NostrPairingConfig.IsAllowedRelayUrl(NostrPrimaryRelay))
+        {
+            NostrStatusText = "Primary relay must use wss:// (or ws://127.0.0.1 for local testing).";
+            return;
+        }
+        _nostrConfig.Save();
+        if (IsMobileBridgeRunning)
+        {
+            await _nostrBridge!.StopAsync();
+            await _nostrBridge.StartAsync();
+            await RefreshPairingCodeAsync();
+        }
+        else
+        {
+            NostrStatusText = "Relays saved. Click ENABLE & GENERATE QR to start bridge.";
+        }
+        NotifyMobileUi();
+    }
+
+    public async Task StopMobileBridgeAsync()
+    {
+        _nostrConfig.Enabled = false;
+        _nostrConfig.Save();
+        if (_nostrBridge is not null)
+            await _nostrBridge.StopAsync();
+        PairUriText = string.Empty;
+        PairShortCode = "---- ----";
+        PairQrBitmap = null;
+        NostrStatusText = "Mobile Pairing OFF (Opt-In)";
+        NotifyMobileUi();
+    }
+
+    public async Task RevokePairedDeviceAsync(string pubKeyHex)
+    {
+        if (_nostrBridge is not null)
+        {
+            await _nostrBridge.RevokeDeviceAsync(pubKeyHex);
+        }
+        else
+        {
+            _nostrConfig.PairedDevices.RemoveAll(d => string.Equals(d.PubKeyHex, pubKeyHex, StringComparison.OrdinalIgnoreCase));
+            _nostrConfig.Save();
+            SyncPairedDevicesCollection();
+        }
+        NostrStatusText = "Device revoked immediately.";
+        NotifyMobileUi();
+    }
+
+    public void LoadOfflinePairingPreview(string shortCode, string pairUri)
+    {
+        PairShortCode = shortCode;
+        PairUriText = pairUri;
+        PairQrBitmap = QrMatrixGenerator.RenderAvaloniaBitmap(pairUri, pixelsPerModule: 6, quietZone: 2);
+        NostrStatusText = "Ready to pair (5m TTL) · 2 relay(s)";
+        IsPairModalOpen = true;
+        NotifyMobileUi();
+    }
+
+    private void SyncPairedDevicesCollection()
+    {
+        PairedDevices.Clear();
+        foreach (var d in _nostrConfig.PairedDevices) PairedDevices.Add(d);
+        OnPropertyChanged(nameof(HasPairedDevices));
+        NotifyMobileUi();
+    }
+
+    private void NotifyMobileUi()
+    {
+        OnPropertyChanged(nameof(IsMobileBridgeRunning));
+        OnPropertyChanged(nameof(PairMobileButtonLabel));
+        OnPropertyChanged(nameof(PairMobileButtonBg));
+        OnPropertyChanged(nameof(PairMobileButtonFg));
+        OnPropertyChanged(nameof(PairMobileButtonBorder));
+        OnPropertyChanged(nameof(ToggleMobileBridgeLabel));
+        OnPropertyChanged(nameof(HasPairedDevices));
+    }
 
     private void LoadCheatsheet()
     {
@@ -1468,7 +1722,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
 
     public void RefreshViewport()
     {
-        if (ActiveTab is null) return;
+        if (ActiveTab is null || _isHeadlessServer) return;
         try
         {
             if (UsePixelMode)
@@ -1506,7 +1760,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
     private void ShowError(string title, string detail)
     {
         BannerText = $"{title}: {detail}";
-        ViewportContent = AmlSafeRenderer.RenderErrorBanner(title, detail);
+        if (!_isHeadlessServer)
+            ViewportContent = AmlSafeRenderer.RenderErrorBanner(title, detail);
     }
 
     public async Task SyncExternalDriveAsync(string driveAddr, string sourceLabel = "external MCP", CancellationToken ct = default)
@@ -1710,6 +1965,10 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IAsync
         _drivesWatcher = null;
         _downloadCts?.Cancel();
         _downloadCts?.Dispose();
+        _nostrBridge?.Dispose();
+        _nostrBridge = null;
+        _pairQrBitmap?.Dispose();
+        _pairQrBitmap = null;
         _llamaHost.Dispose();
         _aiClient.Dispose();
         _activePixelBitmap?.Dispose();

@@ -178,4 +178,44 @@ public partial class MainWindow : Window
             await cb.SetTextAsync(Vm.McpConfigSnippet);
         Vm.NotifyMcpConfigCopied();
     }
+
+    private void OnTogglePairModalClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.IsPairModalOpen = !Vm.IsPairModalOpen;
+    }
+
+    private void OnClosePairModalClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) Vm.IsPairModalOpen = false;
+    }
+
+    private async void OnToggleMobileBridgeClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) await Vm.ToggleMobileBridgeAsync();
+    }
+
+    private async void OnRefreshPairCodeClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) await Vm.RefreshPairingCodeAsync();
+    }
+
+    private async void OnApplyNostrRelaysClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) await Vm.ApplyNostrRelaysAsync();
+    }
+
+    private async void OnCopyPairUriClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is null || string.IsNullOrWhiteSpace(Vm.PairUriText)) return;
+        var cb = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (cb is not null)
+            await cb.SetTextAsync(Vm.PairUriText);
+        Vm.NotifyPairUriCopied();
+    }
+
+    private async void OnRevokePairedDeviceClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is null || sender is not Button { Tag: string pubKey }) return;
+        await Vm.RevokePairedDeviceAsync(pubKey);
+    }
 }

@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SIGN_KEY="${ALIEN_RELEASE_KEY:-$HOME/.config/alien-beaker/release_ed25519}"
-VERSION="${ALIEN_RELEASE_VERSION:-0.3.0}"
+VERSION="${ALIEN_RELEASE_VERSION:-0.4.0}"
 OUT_DIR="$ROOT/build/release"
 WINLINK="$ROOT/vendor/winlink"
 LLD_LINK="$WINLINK/usr/bin/lld-link-18"
@@ -186,7 +186,7 @@ assert len(compiled_wasm) > 10000 and compiled_wasm[:4] == b"\x00asm"
 wasm_b64 = base64.b64encode(compiled_wasm).decode("ascii")
 
 r6 = rpc(6, "desktop/apply_compiled_wasm", {
-    "drive_addr": fork_addr, "new_version": "0.3.0", "new_aln": gen_aln,
+    "drive_addr": fork_addr, "new_version": "0.4.0", "new_aln": gen_aln,
     "wasm_b64": wasm_b64, "compile_ms": 120, "event_input": "win64-agent-live"
 })
 assert r6["result"]["ok"] is True and r6["result"]["gen"] == 2
@@ -278,12 +278,33 @@ if [ -x "$WIXL" ]; then
   fi
 fi
 
+APK_NAME="AlienBrowser-${VERSION}-android.apk"
+JAVA21="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk-amd64}"
+ANDROID_SDK="${ANDROID_HOME:-$HOME/software/android-sdk}"
+if [ -x "$ROOT/mobile/gradlew" ] && [ -d "$JAVA21" ] && [ -d "$ANDROID_SDK" ]; then
+  echo "[4d/5] Testing Kotlin KMP cross-stack E2E & building signed Android APK (${APK_NAME})..."
+  (
+    cd "$ROOT/mobile"
+    JAVA_HOME="$JAVA21" ANDROID_HOME="$ANDROID_SDK" nice -n 10 ./gradlew :shared:jvmTest :androidApp:assembleRelease --no-daemon
+  )
+  RAW_APK="$ROOT/mobile/androidApp/build/outputs/apk/release/androidApp-release.apk"
+  if [ -f "$RAW_APK" ]; then
+    cp "$RAW_APK" "$OUT_DIR/$APK_NAME"
+    APKSIGNER="$ANDROID_SDK/build-tools/35.0.0/apksigner"
+    if [ -x "$APKSIGNER" ]; then
+      JAVA_HOME="$JAVA21" "$APKSIGNER" verify --verbose "$OUT_DIR/$APK_NAME" | head -n 8
+      echo "[PASS] Signed Android APK verified (${APK_NAME})"
+    fi
+  fi
+fi
+
 echo "[5/5] Generating SHA256SUMS.txt & signing with Ed25519 release key..."
 (
   cd "$OUT_DIR"
   TARGETS="alien-browser-linux-x64.tar.gz alien-browser-win-x64.zip"
   if [ -f "$MSI_NAME" ]; then TARGETS="$TARGETS $MSI_NAME"; fi
-  if [ -f "$ROOT/build/models/alien-coder-1.5b-q4_k_m.gguf" ]; then
+  if [ -f "$APK_NAME" ]; then TARGETS="$TARGETS $APK_NAME"; fi
+  if [ "${ALIEN_INCLUDE_GGUF:-0}" = "1" ] && [ -f "$ROOT/build/models/alien-coder-1.5b-q4_k_m.gguf" ]; then
     ln -f "$ROOT/build/models/alien-coder-1.5b-q4_k_m.gguf" "$OUT_DIR/alien-coder-1.5b-q4_k_m.gguf"
     TARGETS="$TARGETS alien-coder-1.5b-q4_k_m.gguf"
   fi
@@ -295,6 +316,7 @@ echo "[5/5] Generating SHA256SUMS.txt & signing with Ed25519 release key..."
   cp "$ROOT/build/desktop_welcome.png" "$OUT_DIR/desktop_welcome.png"
   cp "$ROOT/build/desktop_preview.png" "$OUT_DIR/desktop_preview.png"
   if [ -f "$ROOT/build/desktop_model_picker.png" ]; then cp "$ROOT/build/desktop_model_picker.png" "$OUT_DIR/desktop_model_picker.png"; fi
+  if [ -f "$ROOT/build/desktop_pair_mobile.png" ]; then cp "$ROOT/build/desktop_pair_mobile.png" "$OUT_DIR/desktop_pair_mobile.png"; fi
   if [ -f "$ROOT/build/desktop_real_ai_blackjack.png" ]; then cp "$ROOT/build/desktop_real_ai_blackjack.png" "$OUT_DIR/desktop_real_ai_blackjack.png"; fi
   ls -lh $TARGETS SHA256SUMS.txt SHA256SUMS.txt.sig
   cat SHA256SUMS.txt

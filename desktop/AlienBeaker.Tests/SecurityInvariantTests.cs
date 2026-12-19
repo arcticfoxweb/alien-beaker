@@ -17,17 +17,18 @@ namespace AlienBeaker.Tests;
 /// </summary>
 public sealed class SecurityInvariantTests
 {
-    private static readonly (string Pattern, string Reason, bool AllowInAiClientOnly)[] ForbiddenApis =
+    private static readonly (string Pattern, string Reason, string? AllowedSingleFile)[] ForbiddenApis =
     [
-        (@"\bHttpClient\b", "HttpClient is strictly confined to AI/AlienAiClient.cs", true),
-        (@"\bWebClient\b", "Zero WebClient allowed in C# desktop shell", false),
-        (@"\bHttpWebRequest\b", "Zero HttpWebRequest allowed in C# desktop shell", false),
-        (@"\bSystem\.Net\.Sockets\b", "Zero raw sockets allowed in C# desktop shell", false),
-        (@"\bTcpClient\b", "Zero raw TCP allowed in C# desktop shell", false),
-        (@"\bUdpClient\b", "Zero raw UDP allowed in C# desktop shell", false),
-        (@"\bAvaloniaRuntimeXamlLoader\b", "NEVER parse untrusted peer markup via AvaloniaRuntimeXamlLoader (RCE)", false),
-        (@"\bAvaloniaXamlLoader\.Parse\b", "NEVER dynamically parse untrusted XAML strings (RCE)", false),
-        (@"\bUseShellExecute\s*=\s*true\b", "Never invoke OS shell from desktop process host", false),
+        (@"\bHttpClient\b", "HttpClient is strictly confined to AI/AlienAiClient.cs", "AI/AlienAiClient.cs"),
+        (@"\bClientWebSocket\b", "ClientWebSocket is strictly confined to Nostr/NostrRelayBridge.cs", "Nostr/NostrRelayBridge.cs"),
+        (@"\bWebClient\b", "Zero WebClient allowed in C# desktop shell", null),
+        (@"\bHttpWebRequest\b", "Zero HttpWebRequest allowed in C# desktop shell", null),
+        (@"\bSystem\.Net\.Sockets\b", "Zero raw sockets allowed in C# desktop shell", null),
+        (@"\bTcpClient\b", "Zero raw TCP allowed in C# desktop shell", null),
+        (@"\bUdpClient\b", "Zero raw UDP allowed in C# desktop shell", null),
+        (@"\bAvaloniaRuntimeXamlLoader\b", "NEVER parse untrusted peer markup via AvaloniaRuntimeXamlLoader (RCE)", null),
+        (@"\bAvaloniaXamlLoader\.Parse\b", "NEVER dynamically parse untrusted XAML strings (RCE)", null),
+        (@"\bUseShellExecute\s*=\s*true\b", "Never invoke OS shell from desktop process host", null),
     ];
 
     internal static string FindRepoRoot()
@@ -60,11 +61,10 @@ public sealed class SecurityInvariantTests
         foreach (var file in csFiles)
         {
             var rel = Path.GetRelativePath(desktopDir, file).Replace('\\', '/');
-            var isAiClient = string.Equals(rel, "AI/AlienAiClient.cs", StringComparison.Ordinal);
             var text = File.ReadAllText(file);
-            foreach (var (pattern, reason, allowInAiClientOnly) in ForbiddenApis)
+            foreach (var (pattern, reason, allowedFile) in ForbiddenApis)
             {
-                if (allowInAiClientOnly && isAiClient) continue;
+                if (allowedFile is not null && string.Equals(rel, allowedFile, StringComparison.Ordinal)) continue;
                 if (Regex.IsMatch(text, pattern))
                 {
                     violations.Add($"{Path.GetRelativePath(root, file)} matched /{pattern}/ ({reason})");

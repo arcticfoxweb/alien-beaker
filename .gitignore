@@ -9,3 +9,7 @@ __pycache__/
 .DS_Store
 desktop/**/bin/
 desktop/**/obj/
+mobile/.gradle/
+mobile/build/
+mobile/**/build/
+mobile/local.properties

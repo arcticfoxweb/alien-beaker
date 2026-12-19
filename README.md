@@ -1,37 +1,46 @@
 # Alien Browser
 
-A decentralized P2P WebAssembly app-net browser built on **Alien** (`alienlang/alien`) + **C# Avalonia 11** + an embedded **I2P** (`i2pd` SAMv3) sidecar, featuring a **Cursor-style AI Dev Agent Chat sidebar**, a forkable **Welcome** landing app, and a built-in **MCP "100ms Vibe-Compiler"** server.
+A decentralized P2P WebAssembly app-net browser built on **Alien** (`alienlang/alien`) + **C# Avalonia 11** + an embedded **I2P** (`i2pd` SAMv3) sidecar + a **Kotlin Multiplatform / Jetpack Compose & SwiftUI Mobile Companion** paired end-to-end over **Nostr NIP-44 v2 + BIP-340**.
 
-## Install Signed Binaries (Linux & Windows)
+## Install Signed Binaries (Linux, Windows & Android)
 
-**Linux (`x86_64`):**
+**Linux (`x86_64` Desktop):**
 ```sh
 curl -fsSL https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/install.sh | sh
 ```
 
+**Linux Headless Server (`--server` + systemd + Terminal QR):**
+```sh
+curl -fsSL https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/scripts/install_server.sh | bash
+```
+
 **Windows (`x64` — MSI Installer or PowerShell One-Liner):**
-- **MSI Installer (Double-Click Setup Wizard, zero UAC admin prompt):** Download [`AlienBrowser-0.3.0-x64.msi`](https://github.com/arcticfoxweb/alien-browser/releases/latest) (full Welcome -> Install -> Progress -> Complete + Launch wizard; bundles native `alien-wasmc.exe` + `llama-server.exe` with 1-click built-in `Alien Coder 1.5B` fast laptop AI (`941 MB`, SHA-256 verified), custom `.gguf` loader, Ollama/LM Studio, Cloud API key, and MCP support).
+- **MSI Installer (Double-Click Setup Wizard, zero UAC admin prompt):** Download [`AlienBrowser-0.4.0-x64.msi`](https://github.com/arcticfoxweb/alien-browser/releases/latest) (full Welcome -> Install -> Progress -> Complete + Launch wizard; bundles native `alien-wasmc.exe` + `llama-server.exe` with 1-click built-in `Alien Coder 1.5B` fast laptop AI (`941 MB`, SHA-256 verified), custom `.gguf` loader, Ollama/LM Studio, Cloud API key, MCP, and opt-in Nostr `PAIR MOBILE`).
 - **PowerShell (`irm`):**
 ```powershell
 irm https://raw.githubusercontent.com/arcticfoxweb/alien-browser/main/install.ps1 | iex
 ```
 
-Both installers verify the Ed25519 detached signature (`SHA256SUMS.txt.sig` against pinned `RELEASE_SIGNING_KEY.pub`) and SHA-256 checksum fail-closed before extracting, and automatically install the portable **Agent Skill Pack** to `~/.agents/skills/alien-browser/SKILL.md` (compatible with Claude Code, Cursor, Windsurf, Codex, and Antigravity).
+**Android (`mobile/` — Kotlin Multiplatform + Jetpack Compose):**
+- Download signed [`AlienBrowser-0.4.0-android.apk`](https://github.com/arcticfoxweb/alien-browser/releases/latest), tap **OPEN QR SCANNER** (or type the 8-char pairing code from Desktop **PAIR MOBILE** / `AlienBrowser --server`).
+- **iOS (`mobile/iosApp/`):** SwiftUI + `AVCaptureSession` QR scanner sharing `mobile/shared/` KMP core (Apple App Store Rule 2.5.2 compliant — zero `.wasm` downloaded or executed on phone).
+
+All desktop installers verify the Ed25519 detached signature (`SHA256SUMS.txt.sig` against pinned `RELEASE_SIGNING_KEY.pub`) and SHA-256 checksum fail-closed before extracting, and automatically install the portable **Agent Skill Pack** to `~/.agents/skills/alien-browser/SKILL.md` (compatible with Claude Code, Cursor, Windsurf, Codex, and Antigravity).
 
 ## Core Design
-- **Forkable Landing App (`apps/hello_drive/`):** First screen every user gets explains Alien Browser, tests live zero-import WASM events, and can be forked & rewritten immediately via the sidebar.
-- **Cursor-Style Agent Sidebar + Live Disk Hot-Reload (`desktop/`):** Zero-network, zero-XAML-RCE **Avalonia 11 / `.NET 8`** desktop chrome with `Agent Chat`, `Source (.aln)` editor, `MCP Setup`, and a debounced `FileSystemWatcher` on `build/drives/` so external `alien-browser-mcp` edits or direct IDE saves (`Ctrl+S` on `app.aln`) **auto-compile to `wasm32` and live hot-reload the open window in ~100 ms**.
-- **Portable Agent Skill Pack (`skills/alien-browser/SKILL.md`):** Teaches any local LLM agent exact `--strict-types --wasm-embedded` Alien templates, whitelisted AML grammar, compiler pitfalls, and the 4-tool MCP dev loop, with verified starter apps in `skills/alien-browser/examples/`.
+- **Opt-In Nostr Mobile Pairing (`PAIR MOBILE` & `--server`):** Pair Android/iOS to your Desktop or VPS over E2E-encrypted **NIP-44 v2 + BIP-340 Schnorr** (`kind: 24133` ephemeral RPC + 5-min TTL `kind: 30078` short-code rendezvous wiped on claim). Zero port forwarding, zero clearnet to guest apps, 1-click `REVOKE` kill switch. All I2P, WASM sandboxes, and local AI stay on your host; the phone renders strictly whitelisted 12-tag native AML controls (zero WebView/JS).
+- **Real Built-In Laptop AI + 4-Mode Model Picker:** Ships bundled `llama-server` (`127.0.0.1` only) with 1-click SHA-256 verified **Alien Coder 1.5B** (`941 MB`, `26+ tok/s` CPU), custom `.gguf`, Ollama/LM Studio auto-scan, Cloud API keys, and external MCP (`alien-browser-mcp`).
+- **Forkable Landing App (`apps/hello_drive/`):** First screen explains Alien Browser, tests live zero-import WASM events, and stays read-only while cloning cleanly into your own `.b32.i2p` app on demand.
+- **Tactical Avalonia 11 Desktop + Live Disk Hot-Reload (`desktop/`):** Sharp `0px` matte obsidian/amber/green HUD, 8 isolated `BrowserShell` tabs, `AI BUILDER` / `CODE (.ALN)` / `CONNECT AI`, and debounced `FileSystemWatcher` on `build/drives/` so IDE saves or external MCP edits auto-compile & refresh live in ~100 ms.
 - **Zero-Ambient-Authority Sandbox:** Guest `.wasm` applets execute inside Alien's fuel-metered `lib/wasm.aln` interpreter with **0** raw OS/socket/DNS imports — only 3 gated capabilities (`ui_patch_aml`, `drive_kv_rw`, `i2p_msg`).
-- **Transport:** Embedded `i2pd` sidecar (`127.0.0.1:7656` SAMv3) driven by a pure-Alien TCP client (`src/i2p_sam.aln`). Zero clearnet fallback.
-- **Storage & MCP:** Content-addressed `.b32.i2p` app drives persisted in dual-slot crash-atomic `AOSOPFS1` (CRC-32C), plus standalone `alien-browser-mcp` JSON-RPC 2.0 server for external LLMs (Claude Desktop, Cursor, Windsurf).
+- **Transport & Storage:** Embedded `i2pd` sidecar (`127.0.0.1:7656` SAMv3, zero clearnet fallback) + crash-atomic dual-slot `AOSOPFS1` (CRC-32C) storage.
 
 ## Quickstart (Build from Source)
 ```bash
 make bootstrap        # shallow-clone pinned alienlang/alien and build native compiler
 make bootstrap-i2pd   # rootless userspace install of i2pd 2.49.0 into vendor/i2pd/ (no sudo)
-make test             # run all core Alien gates (wasm32, drive store, SAMv3, sandbox, MCP, Q8_0 LoRA E2E)
-make test-live-i2pd   # run pure-Alien --acr --strict-types two-peer WASM drive transfer over live i2pd SAMv3
-make desktop-test     # build alien-browser-desktopd + run Avalonia headless E2E & security suite
+make test             # run all core Alien gates (wasm32, drive store, SAMv3, sandbox, MCP)
+make desktop-test     # build alien-browser-desktopd + run Avalonia headless E2E, Nostr & security suites
 make desktop-run      # launch the Avalonia 11 desktop browser window (Linux/Windows/macOS)
+cd mobile && ./gradlew :shared:jvmTest :androidApp:assembleRelease  # Kotlin KMP cross-stack E2E + Android APK
 ```

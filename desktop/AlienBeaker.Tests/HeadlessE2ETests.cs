@@ -159,6 +159,22 @@ public sealed class HeadlessE2ETests
             vm.SelectAiProvider(AlienBeaker.Desktop.AI.AiProviderKind.BuiltInLocal);
             vm.IsModelPickerOpen = false;
 
+            // 7b. Open PAIR MOBILE tactical overlay with a real generated QR code & capture screenshot
+            vm.LoadOfflinePairingPreview(
+                "K7M9-P2QX",
+                "alien://pair?v=1&pk=79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798&relay=wss%3A%2F%2Frelay.damus.io&secret=deadbeef0123456789abcdef&name=Workstation");
+            Dispatcher.UIThread.RunJobs();
+            win.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            using (var pairFrame = win.CaptureRenderedFrame())
+            {
+                Assert.NotNull(pairFrame);
+                var pairPath = Path.Combine(root, "build", "desktop_pair_mobile.png");
+                pairFrame!.Save(pairPath);
+                Assert.True(new FileInfo(pairPath).Length > 5_000);
+            }
+            vm.IsPairModalOpen = false;
+
             // 8. Switch to Source (.aln) tab & verify broken .aln catches compiler error cleanly
             vm.SidebarTabIndex = 1;
             Assert.True(vm.IsSourceTabActive);

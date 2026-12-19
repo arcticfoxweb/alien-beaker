@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:AlienBeaker.Desktop.ViewModels"
+        xmlns:nostr="using:AlienBeaker.Desktop.Nostr"
         x:Class="AlienBeaker.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="ALIEN BROWSER // PRIVATE P2P I2P APP BROWSER"
@@ -98,9 +99,9 @@
           </Grid>
         </Border>
 
-        <!-- ROW 1: TACTICAL NAVIGATION BAR (BACK / FWD / SYNC / OMNIBOX / GO / FORK / VIEW / CMD) -->
+        <!-- ROW 1: TACTICAL NAVIGATION BAR (BACK / FWD / RELOAD / OMNIBOX / GO / CLONE / VIEW / MOBILE / AI) -->
         <Border Background="#0c1014" Padding="8,6">
-          <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto,Auto,Auto">
+          <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto">
             <Button Grid.Column="0" x:Name="BackButton" Click="OnBackClick" IsEnabled="{Binding CanGoBack}"
                     Background="#131920" Foreground="#c5d0da" BorderBrush="#263038" BorderThickness="1"
                     CornerRadius="0" Padding="9,6" Margin="0,0,3,0" ToolTip.Tip="Back">
@@ -151,7 +152,15 @@
               <TextBlock Text="{Binding RenderModeButtonLabel}" FontFamily="Monospace" FontSize="11" FontWeight="SemiBold" />
             </Button>
 
-            <Button Grid.Column="8" x:Name="DrawerToggleButton" Click="OnToggleDrawerClick"
+            <Button Grid.Column="8" x:Name="PairMobileButton" Click="OnTogglePairModalClick"
+                    Background="{Binding PairMobileButtonBg}" Foreground="{Binding PairMobileButtonFg}"
+                    BorderBrush="{Binding PairMobileButtonBorder}" BorderThickness="1"
+                    CornerRadius="0" Padding="10,6" Margin="4,0,0,0"
+                    ToolTip.Tip="Pair Alien Browser Mobile (Android/iOS Kotlin) via NIP-44 encrypted Nostr QR or short code">
+              <TextBlock Text="{Binding PairMobileButtonLabel}" FontFamily="Monospace" FontSize="11" FontWeight="Bold" />
+            </Button>
+
+            <Button Grid.Column="9" x:Name="DrawerToggleButton" Click="OnToggleDrawerClick"
                     Background="#131920" Foreground="#f0b849" BorderBrush="#3a4854" BorderThickness="1"
                     CornerRadius="0" Padding="10,6" Margin="4,0,0,0"
                     ToolTip.Tip="Show or hide the AI Builder, Code editor, and external AI panel">
@@ -181,10 +190,126 @@
 
     <!-- CENTER SPLIT: SANDBOXED WASM VIEWPORT + TACTICAL AGENT / SOURCE / MCP COMMAND PANEL -->
     <Grid ColumnDefinitions="*,Auto">
-      <!-- LEFT: SANDBOXED GUEST APP VIEWPORT -->
-      <Border Grid.Column="0" Padding="12" Background="#07090b">
-        <ContentControl x:Name="AppViewport" Content="{Binding ViewportContent}" />
-      </Border>
+      <!-- LEFT: SANDBOXED GUEST APP VIEWPORT + OPT-IN NOSTR PAIR MOBILE MODAL -->
+      <Grid Grid.Column="0">
+        <Border Padding="12" Background="#07090b">
+          <ContentControl x:Name="AppViewport" Content="{Binding ViewportContent}" />
+        </Border>
+
+        <!-- Sharp 0px Tactical Mobile Pairing Modal (NIP-44 Nostr QR / 8-Char Code) -->
+        <Border IsVisible="{Binding IsPairModalOpen}" Background="#D8050709" Padding="24">
+          <Border MaxWidth="560" VerticalAlignment="Center" HorizontalAlignment="Center"
+                  Background="#0c1014" BorderBrush="#d99b26" BorderThickness="2" CornerRadius="0" Padding="18">
+            <ScrollViewer MaxHeight="660" VerticalScrollBarVisibility="Auto">
+              <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Grid.Column="0" Spacing="2">
+                    <TextBlock Text="PAIR ALIEN BROWSER MOBILE (NOSTR NIP-44)"
+                               FontFamily="Monospace" FontSize="13" FontWeight="Bold" Foreground="#f0b849" />
+                    <TextBlock Text="Scan QR or enter the 8-char code in the Kotlin mobile app. Zero port forwarding; all WASM + I2P stays on this host."
+                               FontFamily="Monospace" FontSize="10" Foreground="#9aaab8" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <Button Grid.Column="1" Click="OnClosePairModalClick" VerticalAlignment="Top"
+                          Background="#141a21" Foreground="#d8e0e7" BorderBrush="#2e3944" BorderThickness="1"
+                          CornerRadius="0" Padding="10,4" Margin="10,0,0,0">
+                    <TextBlock Text="CLOSE" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                  </Button>
+                </Grid>
+
+                <Border Background="#090c10" BorderBrush="#222b33" BorderThickness="1" Padding="10,8">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0" Text="{Binding NostrStatusText}" FontFamily="Monospace" FontSize="11"
+                               Foreground="#56c77e" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <Button Grid.Column="1" x:Name="ToggleMobileBridgeBtn" Click="OnToggleMobileBridgeClick"
+                            Background="#0b1c12" Foreground="#56c77e" BorderBrush="#2f7a4b" BorderThickness="1"
+                            CornerRadius="0" Padding="10,6" Margin="8,0,0,0">
+                      <TextBlock Text="{Binding ToggleMobileBridgeLabel}" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                    </Button>
+                  </Grid>
+                </Border>
+
+                <!-- QR Code + 8-Char Short Pairing Code -->
+                <Border IsVisible="{Binding HasActivePairQr}" Background="#090c10" BorderBrush="#263038" BorderThickness="1" Padding="14">
+                  <Grid ColumnDefinitions="Auto,*">
+                    <Border Grid.Column="0" Background="#f4f6f8" BorderBrush="#d99b26" BorderThickness="2" Padding="4" Margin="0,0,16,0">
+                      <Image Source="{Binding PairQrBitmap}" Width="184" Height="184" Stretch="Uniform" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                      <TextBlock Text="8-CHAR PAIRING CODE (5 MIN TTL)" FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#8092a3" />
+                      <Border Background="#141a21" BorderBrush="#d99b26" BorderThickness="1" Padding="10,8">
+                        <SelectableTextBlock Text="{Binding PairShortCode}" FontFamily="Monospace" FontSize="22" FontWeight="Bold"
+                                             Foreground="#f0b849" HorizontalAlignment="Center" />
+                      </Border>
+                      <WrapPanel Orientation="Horizontal">
+                        <Button Click="OnCopyPairUriClick" Background="#0b1c12" Foreground="#56c77e" BorderBrush="#2f7a4b"
+                                BorderThickness="1" CornerRadius="0" Padding="9,5" Margin="0,0,6,6">
+                          <TextBlock Text="{Binding CopyPairUriLabel}" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                        </Button>
+                        <Button Click="OnRefreshPairCodeClick" Background="#141a21" Foreground="#f0b849" BorderBrush="#3a4854"
+                                BorderThickness="1" CornerRadius="0" Padding="9,5" Margin="0,0,0,6">
+                          <TextBlock Text="NEW CODE" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                        </Button>
+                      </WrapPanel>
+                      <TextBlock Text="Headless server mode: run AlienBrowser --server for terminal QR."
+                                 FontFamily="Monospace" FontSize="9" Foreground="#6e7f8e" TextWrapping="Wrap" />
+                    </StackPanel>
+                  </Grid>
+                </Border>
+
+                <!-- Relay Settings (Public Defaults + Custom Self-Hosted Override) -->
+                <Border Background="#090c10" BorderBrush="#222b33" BorderThickness="1" Padding="10">
+                  <StackPanel Spacing="6">
+                    <TextBlock Text="NOSTR RELAYS (PUBLIC DEFAULTS OR SELF-HOSTED WSS://)" FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#8092a3" />
+                    <Grid ColumnDefinitions="*,*">
+                      <TextBox Grid.Column="0" Text="{Binding NostrPrimaryRelay}" Watermark="wss://relay.damus.io"
+                               FontFamily="Monospace" FontSize="11" Background="#07090b" Foreground="#d8e0e7"
+                               BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="6,5" Margin="0,0,6,0" />
+                      <TextBox Grid.Column="1" Text="{Binding NostrFallbackRelay}" Watermark="wss://nos.lol"
+                               FontFamily="Monospace" FontSize="11" Background="#07090b" Foreground="#d8e0e7"
+                               BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="6,5" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto">
+                      <TextBox Grid.Column="0" Text="{Binding NostrHostLabel}" Watermark="Host display name (e.g. Home PC)"
+                               FontFamily="Monospace" FontSize="11" Background="#07090b" Foreground="#d8e0e7"
+                               BorderBrush="#263038" BorderThickness="1" CornerRadius="0" Padding="6,5" />
+                      <Button Grid.Column="1" Click="OnApplyNostrRelaysClick" Background="#141a21" Foreground="#f0b849"
+                              BorderBrush="#3a4854" BorderThickness="1" CornerRadius="0" Padding="10,5" Margin="6,0,0,0">
+                        <TextBlock Text="APPLY RELAYS" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                      </Button>
+                    </Grid>
+                  </StackPanel>
+                </Border>
+
+                <!-- Paired Devices List + 1-Click REVOKE Kill Switch -->
+                <Border Background="#090c10" BorderBrush="#222b33" BorderThickness="1" Padding="10">
+                  <StackPanel Spacing="6">
+                    <TextBlock Text="PAIRED DEVICES (ALLOWLIST)" FontFamily="Monospace" FontSize="10" FontWeight="Bold" Foreground="#8092a3" />
+                    <TextBlock IsVisible="{Binding !HasPairedDevices}" Text="No mobile devices paired yet."
+                               FontFamily="Monospace" FontSize="10" Foreground="#6e7f8e" />
+                    <ItemsControl ItemsSource="{Binding PairedDevices}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="nostr:PairedDeviceRecord">
+                          <Border Background="#10151c" BorderBrush="#263038" BorderThickness="1" Padding="8,6" Margin="0,0,0,4">
+                            <Grid ColumnDefinitions="*,Auto">
+                              <TextBlock Grid.Column="0" Text="{Binding PairedSummary}" FontFamily="Monospace" FontSize="11"
+                                         Foreground="#d8e0e7" VerticalAlignment="Center" />
+                              <Button Grid.Column="1" Tag="{Binding PubKeyHex}" Click="OnRevokePairedDeviceClick"
+                                      Background="#1e0b0b" Foreground="#f26b6b" BorderBrush="#7a2a2a" BorderThickness="1"
+                                      CornerRadius="0" Padding="8,3" Margin="8,0,0,0">
+                                <TextBlock Text="REVOKE" FontFamily="Monospace" FontSize="10" FontWeight="Bold" />
+                              </Button>
+                            </Grid>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
+        </Border>
+      </Grid>
 
       <!-- RIGHT: TACTICAL COMMAND TERMINAL / SOURCE (.ALN) / MCP LINK PANEL -->
       <Border Grid.Column="1" Width="436" IsVisible="{Binding IsDrawerOpen}"
